@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 
 export interface EmailMessage {
   to: string;
@@ -72,7 +72,7 @@ export class ConsoleFakeEmailProvider implements EmailProvider {
 }
 
 export class SmtpEmailProvider implements EmailProvider {
-  private readonly transporter: nodemailer.Transporter;
+  private readonly transporter: Transporter;
   private readonly from: string;
 
   constructor(config: {

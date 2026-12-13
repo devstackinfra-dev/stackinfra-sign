@@ -261,7 +261,7 @@ export async function requestSigningOtp(
 
   // Rate limit por signatário + IP + tenant
   const rlKey = sha256Hex(`otp-req:${resolved.tenantId}:${resolved.signerId}:${ctx.ipAddress ?? "unknown"}`);
-  const rl = await consumeLoginAttempt(db, rlKey, { maxAttempts: 5, windowMs: 10 * 60_000, blockMs: 10 * 60_000 });
+  const rl = await consumeLoginAttempt(db, rlKey);
   if (!rl.allowed) {
     throw new AuthDomainError(429, "RATE_LIMITED", "Muitas solicitações de código. Aguarde alguns minutos.");
   }
@@ -377,7 +377,7 @@ export async function authenticateSigningOtp(
   assertTokenNotExpired(resolved);
 
   const rlKey = sha256Hex(`otp-auth:${resolved.tenantId}:${resolved.signerId}:${ctx.ipAddress ?? "unknown"}`);
-  const rl = await consumeLoginAttempt(db, rlKey, { maxAttempts: 10, windowMs: 10 * 60_000, blockMs: 15 * 60_000 });
+  const rl = await consumeLoginAttempt(db, rlKey);
   if (!rl.allowed) {
     throw new AuthDomainError(429, "RATE_LIMITED", "Muitas tentativas inválidas. Aguarde alguns minutos.");
   }
