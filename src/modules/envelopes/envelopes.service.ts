@@ -12,12 +12,12 @@ import {
   idempotencyKeys,
   signatureFields,
   signers,
+  type TenantRole,
   withTenantTransaction,
 } from "@/infrastructure/database";
 import { enqueueOutboxEvent } from "@/infrastructure/outbox";
 import { appendAuditEvent } from "@/modules/audit";
 import { AuthDomainError } from "@/modules/auth";
-import type { MemberRole } from "@/modules/members";
 import type {
   CreateEnvelopeInput,
   CreateFieldInput,
@@ -32,7 +32,7 @@ export interface EnvelopeActor {
   actorType: "user" | "api_key";
   userId: string | null;
   apiKeyId?: string | null;
-  role: MemberRole | "api_key";
+  role: TenantRole | "api_key";
 }
 
 function normalizeEmail(email: string): string {

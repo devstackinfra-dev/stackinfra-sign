@@ -28,7 +28,7 @@ export async function POST(
   const auth = await requireSessionAuth(request, requestId, { csrf: true });
   if (auth instanceof NextResponse) return auth;
 
-  if (auth.identity.membership.role !== "owner" && auth.identity.membership.role !== "admin") {
+  if (auth.identity.tenant.role !== "owner" && auth.identity.tenant.role !== "admin") {
     return jsonError(403, "FORBIDDEN", "Apenas owner ou admin podem reprocessar eventos da Outbox.", requestId);
   }
 

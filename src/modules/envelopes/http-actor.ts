@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { Database } from "@/infrastructure/database";
+import type { Database, TenantRole } from "@/infrastructure/database";
 import type { ApiKeyScope } from "@/modules/tenants";
 import { jsonError, requireSessionOrApiKey, verifySameOriginCsrf } from "@/shared/http";
 import type { EnvelopeActor } from "./envelopes.service";
@@ -26,7 +26,7 @@ export async function requireEnvelopeAuth(
         tenantId: auth.identity.tenant.id,
         actorType: "user",
         userId: auth.identity.user.id,
-        role: auth.identity.membership.role,
+        role: auth.identity.tenant.role as TenantRole,
       },
     };
   }
