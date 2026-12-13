@@ -4,6 +4,7 @@ export const API_KEY_SCOPES = [
   "envelopes:read",
   "envelopes:write",
   "documents:read",
+  "documents:write",
   "audit:read",
   "members:read",
   "api_keys:read",

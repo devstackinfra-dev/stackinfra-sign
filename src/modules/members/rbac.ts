@@ -8,6 +8,9 @@ export const PERMISSIONS = [
   "members:remove",
   "api_keys:read",
   "api_keys:manage",
+  "documents:read",
+  "documents:write",
+  "documents:delete",
   "audit:read",
   "tenants:read",
 ] as const;
@@ -22,6 +25,9 @@ const ROLE_PERMISSIONS: Record<TenantRole, ReadonlySet<Permission>> = {
     "members:remove",
     "api_keys:read",
     "api_keys:manage",
+    "documents:read",
+    "documents:write",
+    "documents:delete",
     "audit:read",
     "tenants:read",
   ]),
@@ -32,11 +38,19 @@ const ROLE_PERMISSIONS: Record<TenantRole, ReadonlySet<Permission>> = {
     "members:remove",
     "api_keys:read",
     "api_keys:manage",
+    "documents:read",
+    "documents:write",
+    "documents:delete",
     "audit:read",
     "tenants:read",
   ]),
-  member: new Set<Permission>(["members:read", "tenants:read"]),
-  viewer: new Set<Permission>(["members:read", "tenants:read"]),
+  member: new Set<Permission>([
+    "members:read",
+    "tenants:read",
+    "documents:read",
+    "documents:write",
+  ]),
+  viewer: new Set<Permission>(["members:read", "tenants:read", "documents:read"]),
 };
 
 export function hasPermission(role: string, permission: Permission): boolean {

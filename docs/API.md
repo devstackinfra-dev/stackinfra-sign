@@ -15,7 +15,7 @@
 - TLS obrigatório.
 - Nunca retornar caminhos internos, segredos, OTP ou metadados sensíveis desnecessários.
 
-## 2. Endpoints Implementados (Etapas 1, 3A e 3B)
+## 2. Endpoints Implementados (Etapas 1, 3A, 3B e 3C)
 
 | Método | Caminho | Objetivo |
 |---|---|---|
@@ -36,6 +36,12 @@
 | GET | `/api-keys` | Listar API Keys do tenant (sessão ou API Key `api_keys:read`) |
 | POST | `/api-keys` | Criar API Key (`stk_<prefixo>_<segredo>`, segredo exibido 1x) |
 | POST | `/api-keys/{id}/revoke` | Revogar API Key |
+| POST | `/documents` | Upload intermediado de PDF (`multipart/form-data` ou `application/pdf`, `Idempotency-Key`, escopo `documents:write`) |
+| GET | `/documents` | Listar documentos do tenant (sessão ou API Key `documents:read`) |
+| GET | `/documents/{id}` | Consultar metadados do documento |
+| GET | `/documents/{id}/download` | Autorizar download e emitir URL pré-assinada GET temporária (`available`) |
+| DELETE | `/documents/{id}` | Exclusão lógica e limpeza no storage privado |
+| POST | `/documents/{id}/retry` | Recuperar/re-enviar documento elegível (`failed`) |
 
 ## 2.1 Endpoints MVP Previstos (Fase 1+)
 

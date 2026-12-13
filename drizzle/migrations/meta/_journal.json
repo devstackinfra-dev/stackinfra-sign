@@ -50,6 +50,13 @@
       "when": 1797159188021,
       "tag": "0006_tenant_invitations_status_check",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797160666269,
+      "tag": "0007_documents_storage",
+      "breakpoints": true
     }
   ]
 }

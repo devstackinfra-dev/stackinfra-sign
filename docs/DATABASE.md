@@ -49,6 +49,14 @@ Restrição única em `(tenant_id, user_id)` e índice `(tenant_id, status)`.
 `id`, `tenant_id`, `name`, `key_prefix`, `secret_hash` (unique), `scopes` (`text[]`), `last_used_at`, `expires_at`, `revoked_at`, `created_at`.  
 Índice composto em `(tenant_id, key_prefix)`. O segredo completo nunca é armazenado em texto aberto.
 
+### `documents` (migração `0007_documents_storage.sql`)
+`id`, `tenant_id`, `envelope_id` (nullable sem FK até implementação do módulo `envelopes`), `original_filename` (sanitizado), `object_key` (unique, aleatório sem dados pessoais), `storage_provider` (`cloudflare_r2`), `content_type` (`application/pdf`), `size_bytes` (`bigint`), `sha256_hash` (64 chars hex lowercase), `status` (`upload_pending | uploading | validating | available | failed | rejected | deleted` — `CHECK` no banco), `uploaded_by_user_id` (nullable para suporte a API Keys), `created_at`, `validated_at`, `deleted_at`.  
+Índices em `(tenant_id, envelope_id)`, `(tenant_id, status)` e `UNIQUE (object_key)`. Possui `ENABLE` + `FORCE ROW LEVEL SECURITY` e permissão apenas `SELECT, INSERT, UPDATE` para `stacksign_app` (exclusão lógica via `deleted_at` e `status = 'deleted'`).
+
+### `idempotency_keys` (migração `0007_documents_storage.sql`)
+`id`, `tenant_id`, `scope`, `key_hash` (SHA-256), `request_fingerprint`, `status` (`processing | completed | failed` — `CHECK`), `response_status`, `response_body` (`jsonb`), `resource_id`, `created_at`, `expires_at`.  
+Constraint única `(tenant_id, scope, key_hash)` e índice em `(expires_at)`. Possui `ENABLE` + `FORCE ROW LEVEL SECURITY` e permissão `SELECT, INSERT, UPDATE, DELETE` para `stacksign_app`.
+
 ### `audit_events` (append-only)
 `id`, `tenant_id`, `envelope_id` (nullable até criação de `envelopes`), `signer_id`, `event_type`, `occurred_at`, `actor_type`, `actor_id`, `metadata_json`, `previous_event_hash`, `event_hash`.  
 Índices compostos: `(tenant_id, occurred_at)`, `(tenant_id, envelope_id, occurred_at)` e `(tenant_id, event_type)`.
@@ -82,4 +90,4 @@ Para preservar o `FORCE ROW LEVEL SECURITY` sem conceder `BYPASSRLS` nem à apli
 
 ## 5. Entidades Previstas para Etapas Futuras
 
-Serão adicionadas na Fase 1 conforme o domínio for implementado: `envelopes`, `documents`, `signers`, `signer_authentications`, `signature_fields`, `outbox_events`, `webhooks`, `webhook_deliveries` e `verification_records`.
+Serão adicionadas na Fase 1 conforme o domínio for implementado: `envelopes`, `signers`, `signer_authentications`, `signature_fields`, `outbox_events`, `webhooks`, `webhook_deliveries` e `verification_records`.
