@@ -141,7 +141,7 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
     });
 
     it("cadastra usuário + tenant + owner + auditoria + sessão e rejeita CSRF/duplicidade", async () => {
-      const emailA = `ownerA-${runId}@stacksign.test`;
+      const emailA = `ownera-${runId}@stacksign.test`;
 
       // CSRF bloqueado em register
       const csrfFail = await registerRoute(
@@ -289,7 +289,7 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
     });
 
     it("valida login, mensagens genéricas, sessão expirada, rate limit concorrente e isolamento entre tenants", async () => {
-      const emailB = `ownerB-${runId}@stacksign.test`;
+      const emailB = `ownerb-${runId}@stacksign.test`;
       const regB = await registerRoute(
         new Request(`${origin}/api/v1/auth/register`, {
           method: "POST",
