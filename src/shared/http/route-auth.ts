@@ -3,6 +3,7 @@ import { z } from "zod";
 import { type Database, getDb } from "@/infrastructure/database";
 import { AuthDomainError, getAuthenticatedMe, type PublicAuthIdentity } from "@/modules/auth";
 import { authenticateApiKey, type ApiKeyScope } from "@/modules/tenants";
+import { getClientIp } from "./client-ip";
 import { getSessionTokenFromHeader } from "./cookies";
 import { verifySameOriginCsrf } from "./csrf";
 import { jsonError } from "./json-response";
@@ -53,7 +54,7 @@ export async function requireSessionOrApiKey(
   if (authHeader?.startsWith("Bearer ")) {
     const rawKey = authHeader.slice("Bearer ".length).trim();
     try {
-      const ctx = await authenticateApiKey(db, rawKey, requiredApiKeyScope);
+      const ctx = await authenticateApiKey(db, rawKey, requiredApiKeyScope, getClientIp(request));
       return {
         kind: "api_key",
         db,

@@ -32,11 +32,19 @@ describe("RBAC Matrix", () => {
     expect(() => assertPermission("member", "api_keys:manage")).toThrow();
   });
 
-  it("blocks privilege escalation by admin over owner", () => {
+  it("blocks privilege escalation by admin over owner and other admins", () => {
     expect(() =>
       assertCanManageTargetMember({
         actorRole: "admin",
         targetCurrentRole: "owner",
+        nextRole: "member",
+      }),
+    ).toThrow();
+
+    expect(() =>
+      assertCanManageTargetMember({
+        actorRole: "admin",
+        targetCurrentRole: "admin",
         nextRole: "member",
       }),
     ).toThrow();

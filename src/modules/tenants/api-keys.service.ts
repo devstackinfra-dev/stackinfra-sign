@@ -1,9 +1,9 @@
 import crypto from "node:crypto";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { generateOpaqueToken, sha256Hex } from "@/infrastructure/crypto";
-import { apiKeys, type Database, withTenantTransaction } from "@/infrastructure/database";
+import { apiKeys, authRateLimits, type Database, withTenantTransaction } from "@/infrastructure/database";
 import { appendAuditEvent } from "@/modules/audit";
-import { AuthDomainError, type PublicAuthIdentity } from "@/modules/auth";
+import { AuthDomainError, clearRateLimit, consumeLoginAttempt, type PublicAuthIdentity } from "@/modules/auth";
 import { assertPermission } from "@/modules/members";
 import type { ApiKeyScope, CreateApiKeyInput } from "./schemas";
 
@@ -180,8 +180,34 @@ export async function authenticateApiKey(
   db: Database,
   rawKey: string,
   requiredScope?: ApiKeyScope,
+  ipAddress = "unknown",
 ): Promise<AuthenticatedApiKeyContext> {
+  const rateKey = sha256Hex(`auth:api_key:${ipAddress}`);
+
+  // Verifica se o IP já está bloqueado por excesso de tentativas inválidas
+  const [blockedRow] = await db
+    .select({ blockedUntil: authRateLimits.blockedUntil })
+    .from(authRateLimits)
+    .where(eq(authRateLimits.keyHash, rateKey))
+    .limit(1);
+
+  if (blockedRow?.blockedUntil && blockedRow.blockedUntil.getTime() > Date.now()) {
+    throw new AuthDomainError(
+      429,
+      "RATE_LIMITED",
+      "Muitas tentativas inválidas de API Key. Aguarde antes de tentar novamente.",
+    );
+  }
+
   if (!rawKey || !API_KEY_PATTERN.test(rawKey)) {
+    const status = await consumeLoginAttempt(db, rateKey);
+    if (!status.allowed) {
+      throw new AuthDomainError(
+        429,
+        "RATE_LIMITED",
+        "Muitas tentativas inválidas de API Key. Aguarde antes de tentar novamente.",
+      );
+    }
     throw new AuthDomainError(401, "UNAUTHENTICATED", "API Key inválida.");
   }
 
@@ -200,12 +226,30 @@ export async function authenticateApiKey(
 
   const row = res.rows[0];
   if (!row || row.revoked_at !== null) {
+    const status = await consumeLoginAttempt(db, rateKey);
+    if (!status.allowed) {
+      throw new AuthDomainError(
+        429,
+        "RATE_LIMITED",
+        "Muitas tentativas inválidas de API Key. Aguarde antes de tentar novamente.",
+      );
+    }
     throw new AuthDomainError(401, "UNAUTHENTICATED", "API Key inválida ou revogada.");
   }
 
   if (row.expires_at !== null && new Date(row.expires_at).getTime() <= Date.now()) {
+    const status = await consumeLoginAttempt(db, rateKey);
+    if (!status.allowed) {
+      throw new AuthDomainError(
+        429,
+        "RATE_LIMITED",
+        "Muitas tentativas inválidas de API Key. Aguarde antes de tentar novamente.",
+      );
+    }
     throw new AuthDomainError(401, "UNAUTHENTICATED", "API Key expirada.");
   }
+
+  await clearRateLimit(db, rateKey);
 
   if (requiredScope && !row.scopes.includes(requiredScope)) {
     throw new AuthDomainError(403, "FORBIDDEN", "API Key não possui escopo suficiente.");

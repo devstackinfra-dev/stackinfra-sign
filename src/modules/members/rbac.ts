@@ -61,11 +61,11 @@ export function assertCanManageTargetMember(input: {
   nextRole?: TenantRole;
 }): void {
   if (input.actorRole !== "owner") {
-    if (input.targetCurrentRole === "owner") {
+    if (input.targetCurrentRole === "owner" || input.targetCurrentRole === "admin") {
       throw new AuthDomainError(
         403,
         "FORBIDDEN",
-        "Somente proprietários podem alterar ou remover outro proprietário.",
+        "Administradores só podem gerenciar membros e visualizadores.",
       );
     }
     if (input.nextRole === "owner") {

@@ -34,10 +34,12 @@
 Restrição única em `(tenant_id, user_id)` e índice `(tenant_id, status)`.
 
 ### `tenant_invitations`
-`id`, `tenant_id`, `email_normalized`, `role` (`admin | member | viewer` — `CHECK` no banco impede convite direto como `owner`), `invited_by_user_id`, `token_hash` (unique, SHA-256), `status` (`pending | accepted | revoked | expired`), `expires_at`, `accepted_at`, `revoked_at`, `created_at`.  
+`id`, `tenant_id`, `email_normalized`, `role` (`admin | member | viewer` — `CHECK` no banco impede convite direto como `owner`), `invited_by_user_id`, `token_hash` (unique, SHA-256), `status` (`pending | accepted | revoked | expired` — `CHECK` na migração `0006`), `expires_at`, `accepted_at`, `revoked_at`, `created_at`.  
 Índices compostos `(tenant_id, status)` e `(tenant_id, email_normalized)`. Possui `ENABLE` + `FORCE ROW LEVEL SECURITY` e permissão apenas `SELECT, INSERT, UPDATE` para `stacksign_app`.
 
-> **Dependência de verificação de e-mail:** a aceitação de convite exige `users.email_verified_at IS NOT NULL`. Como o módulo de envio e confirmação de e-mail ainda não foi implementado na Etapa 3B, contas recém-cadastradas ficam com `email_verified_at = NULL` (sem simulação automática) e não podem aceitar convites até a implementação do fluxo real de verificação de e-mail.
+- **Convite pendente duplicado:** a criação de novo convite é rejeitada com `409 STATE_CONFLICT` quando já existe convite `pending` com `expires_at > now()` para o mesmo `(tenant_id, email_normalized)`. Para reenviar com novo token, o convite anterior deve ser revogado primeiro.
+- **Dependência de verificação de e-mail:** a aceitação de convite exige `users.email_verified_at IS NOT NULL`. Como o módulo de envio e confirmação de e-mail ainda não foi implementado na Etapa 3B, contas recém-cadastradas ficam com `email_verified_at = NULL` (sem simulação automática) e não podem aceitar convites até a implementação do fluxo real de verificação de e-mail.
+- **Troca de tenant e entrega HTTP:** a criação da nova sessão no tenant destino e a revogação da sessão anterior ocorrem atomicamente na mesma transação PostgreSQL. Contudo, a entrega da resposta HTTP (`Set-Cookie`) ao navegador **não** é atômica com o commit do banco: se a conexão cair após o `COMMIT` e antes de o cliente receber o novo cookie, a sessão antiga já estará revogada e o usuário deverá se autenticar novamente (recuperação segura, sem sessão duplicada ativa).
 
 ### `sessions`
 `id`, `tenant_id`, `user_id`, `token_hash` (unique), `expires_at`, `revoked_at`, `ip_address`, `user_agent`, `created_at`.  

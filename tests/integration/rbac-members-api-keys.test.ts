@@ -134,6 +134,31 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
       const { invitation, rawToken } = await inviteRes.json();
       expect(invitation.role).toBe("admin");
 
+      // Rejeita convite duplicado pendente para o mesmo e-mail e tenant (409)
+      const dupInviteRes = await createInvitationRoute(
+        new Request(`${origin}/api/v1/members/invitations`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin, cookie: orgA.cookie },
+          body: JSON.stringify({ email: userB.email, role: "member" }),
+        }),
+      );
+      expect(dupInviteRes.status).toBe(409);
+
+      // Rejeita status inválido via CHECK constraint tenant_invitations_status_check
+      await expect(
+        withTenantTransaction(appDb, orgA.tenantId, async (tx) => {
+          await tx.insert(tenantInvitations).values({
+            tenantId: orgA.tenantId,
+            emailNormalized: `invalid-status-${runId}@stacksign.test`,
+            role: "member",
+            invitedByUserId: orgA.userId,
+            tokenHash: `hash-invalid-${runId}`,
+            status: "hacked",
+            expiresAt: new Date(Date.now() + 60_000),
+          });
+        }),
+      ).rejects.toThrow();
+
       // Rejeita aceitação se o usuário NÃO tiver e-mail verificado
       const unverifiedAccept = await acceptInviteRoute(
         new Request(`${origin}/api/v1/invitations/accept`, {
@@ -350,6 +375,128 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
       );
       expect(adminPromoteSelf.status).toBe(403);
 
+      // Admin pode convidar outro admin, mas NÃO pode alterar/rebaixar/remover esse outro admin
+      const user3 = await registerOrg("rbac3");
+      await appDb.update(users).set({ emailVerifiedAt: new Date() }).where(eq(users.id, user3.userId));
+      const adminInvAdmin = await createInvitationRoute(
+        new Request(`${origin}/api/v1/members/invitations`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin, cookie: org1AdminCookie },
+          body: JSON.stringify({ email: user3.email, role: "admin" }),
+        }),
+      );
+      expect(adminInvAdmin.status).toBe(201);
+      const adminInvBody = await adminInvAdmin.json();
+      await acceptInviteRoute(
+        new Request(`${origin}/api/v1/invitations/accept`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin, cookie: user3.cookie },
+          body: JSON.stringify({ token: adminInvBody.rawToken }),
+        }),
+      );
+
+      const membersWith2Admins = await (
+        await listMembersRoute(
+          new Request(`${origin}/api/v1/members`, {
+            method: "GET",
+            headers: { cookie: org1.cookie },
+          }),
+        )
+      ).json();
+      const secondAdmin = membersWith2Admins.members.find(
+        (m: { userId: string }) => m.userId === user3.userId,
+      );
+
+      const adminDemoteOtherAdmin = await updateMemberRoute(
+        new Request(`${origin}/api/v1/members/${secondAdmin.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin, cookie: org1AdminCookie },
+          body: JSON.stringify({ role: "member" }),
+        }),
+        { params: Promise.resolve({ memberId: secondAdmin.id }) },
+      );
+      expect(adminDemoteOtherAdmin.status).toBe(403);
+
+      const adminRemoveOtherAdmin = await removeMemberRoute(
+        new Request(`${origin}/api/v1/members/${secondAdmin.id}`, {
+          method: "DELETE",
+          headers: { origin, cookie: org1AdminCookie },
+        }),
+        { params: Promise.resolve({ memberId: secondAdmin.id }) },
+      );
+      expect(adminRemoveOtherAdmin.status).toBe(403);
+
+      // Cenário concorrente com 2 OWNERS: promove secondAdmin a owner e tenta rebaixar/remover os dois ao mesmo tempo
+      const promoteSecondOwner = await updateMemberRoute(
+        new Request(`${origin}/api/v1/members/${secondAdmin.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin, cookie: org1.cookie },
+          body: JSON.stringify({ role: "owner" }),
+        }),
+        { params: Promise.resolve({ memberId: secondAdmin.id }) },
+      );
+      expect(promoteSecondOwner.status).toBe(200);
+
+      const [raceOwner1, raceOwner2] = await Promise.all([
+        updateMemberRoute(
+          new Request(`${origin}/api/v1/members/${ownerMember.id}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json", origin, cookie: org1.cookie },
+            body: JSON.stringify({ role: "admin" }),
+          }),
+          { params: Promise.resolve({ memberId: ownerMember.id }) },
+        ),
+        removeMemberRoute(
+          new Request(`${origin}/api/v1/members/${secondAdmin.id}`, {
+            method: "DELETE",
+            headers: { origin, cookie: org1.cookie },
+          }),
+          { params: Promise.resolve({ memberId: secondAdmin.id }) },
+        ),
+      ]);
+      // Exatamente 1 pode suceder (200) e 1 deve falhar (409) para preservar pelo menos 1 owner ativo
+      expect([raceOwner1.status, raceOwner2.status].sort((a, b) => a - b)).toEqual([200, 409]);
+
+      const afterRaceMembers = await (
+        await listMembersRoute(
+          new Request(`${origin}/api/v1/members`, {
+            method: "GET",
+            headers: { cookie: org1.cookie },
+          }),
+        )
+      ).json();
+      const remainingOwners = afterRaceMembers.members.filter(
+        (m: { role: string; status: string }) => m.role === "owner" && m.status === "active",
+      );
+      expect(remainingOwners).toHaveLength(1);
+
+      // Garante que ownerMember volta a ser owner para o restante do teste se foi rebaixado
+      if (raceOwner1.status === 200) {
+        const switchToSecond = await switchTenantRoute(
+          new Request(`${origin}/api/v1/tenants/switch`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin, cookie: user3.cookie },
+            body: JSON.stringify({ tenantId: org1.tenantId }),
+          }),
+        );
+        const secondOwnerCookie = cookiePairFrom(switchToSecond);
+        await updateMemberRoute(
+          new Request(`${origin}/api/v1/members/${ownerMember.id}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json", origin, cookie: secondOwnerCookie },
+            body: JSON.stringify({ role: "owner" }),
+          }),
+          { params: Promise.resolve({ memberId: ownerMember.id }) },
+        );
+        await removeMemberRoute(
+          new Request(`${origin}/api/v1/members/${secondAdmin.id}`, {
+            method: "DELETE",
+            headers: { origin, cookie: org1.cookie },
+          }),
+          { params: Promise.resolve({ memberId: secondAdmin.id }) },
+        );
+      }
+
       // Owner rebaixa admin para viewer -> viewer NÃO pode convidar nem criar API key (403)
       const ownerDemotes = await updateMemberRoute(
         new Request(`${origin}/api/v1/members/${adminMember.id}`, {
@@ -488,11 +635,63 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
 
       // Auditoria gravou api_key.created e api_key.revoked sem vazar o segredo
       await withTenantTransaction(appDb, orgX.tenantId, async (tx) => {
+        const [keyRow] = await tx.select().from(apiKeys).where(eq(apiKeys.id, apiKey.id));
+        expect(keyRow?.lastUsedAt).not.toBeNull();
+
         const events = await tx.select().from(auditEvents);
         expect(events.some((e) => e.eventType === "api_key.created")).toBe(true);
         expect(events.some((e) => e.eventType === "api_key.revoked")).toBe(true);
         expect(JSON.stringify(events)).not.toContain(secretKey);
       });
+
+      // Escopo desconhecido rejeitado na criação (400)
+      const unknownScopeRes = await createApiKeyRoute(
+        new Request(`${origin}/api/v1/api-keys`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin, cookie: orgX.cookie },
+          body: JSON.stringify({ name: "Escopo Inválido", scopes: ["admin:all"] }),
+        }),
+      );
+      expect(unknownScopeRes.status).toBe(400);
+
+      // API Key expirada é rejeitada com 401
+      const expKeyRes = await createApiKeyRoute(
+        new Request(`${origin}/api/v1/api-keys`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin, cookie: orgX.cookie },
+          body: JSON.stringify({ name: "Chave Expirada", scopes: ["members:read"] }),
+        }),
+      );
+      const expKeyBody = await expKeyRes.json();
+      await withTenantTransaction(appDb, orgX.tenantId, async (tx) => {
+        await tx
+          .update(apiKeys)
+          .set({ expiresAt: new Date(Date.now() - 60_000) })
+          .where(eq(apiKeys.id, expKeyBody.apiKey.id));
+      });
+      const expiredAuth = await listMembersRoute(
+        new Request(`${origin}/api/v1/members`, {
+          method: "GET",
+          headers: { authorization: `Bearer ${expKeyBody.secretKey}` },
+        }),
+      );
+      expect(expiredAuth.status).toBe(401);
+
+      // Rate limit em tentativas inválidas de API Key bloqueia com 429
+      const keyBurst = await Promise.all(
+        Array.from({ length: 6 }, () =>
+          listMembersRoute(
+            new Request(`${origin}/api/v1/members`, {
+              method: "GET",
+              headers: {
+                authorization: "Bearer stk_00000000_invalid_key_burst_1234567890123456",
+                "x-forwarded-for": "203.0.113.77",
+              },
+            }),
+          ),
+        ),
+      );
+      expect(keyBurst.some((r) => r.status === 429)).toBe(true);
 
       // GUCs de lookup continuam limpas
       const gucState = await appPool.query<{ inv: string | null; key: string | null }>(`
