@@ -382,7 +382,7 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
         }),
         { params: Promise.resolve({ id: failedDoc.id }) },
       );
-      expect(retryRes.status).toBe(200);
+      expect(retryRes.status).toBe(201);
       expect((await retryRes.json()).document.status).toBe("available");
 
       // 4. Divergência de hash após leitura no R2 -> 422 e remove objeto corrompido
