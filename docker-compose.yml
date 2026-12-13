@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: stacksign-postgres-local
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-stacksign_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: ${POSTGRES_DB:-stacksign_dev}
+      POSTGRES_TEST_DB: ${POSTGRES_TEST_DB:-stacksign_test}
+      APP_DB_USER: ${APP_DB_USER:-stacksign_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Defina APP_DB_PASSWORD no .env}
+      TZ: UTC
+    volumes:
+      - stacksign_pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stacksign_admin} -d ${POSTGRES_DB:-stacksign_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  stacksign_pgdata:

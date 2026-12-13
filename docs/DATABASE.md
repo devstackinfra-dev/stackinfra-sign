@@ -1,0 +1,60 @@
+# StackSign — Contrato de Banco de Dados
+
+**Versão:** 1.0.2 (atualizado na Etapa 2 — Schema inicial e RLS)
+
+## 1. Padrões
+
+- PostgreSQL 16 ou superior.
+- Drizzle ORM (`drizzle-orm/node-postgres`) + driver `pg`; migrações SQL versionadas em `drizzle/migrations/`.
+- IDs `uuid` gerados com `gen_random_uuid()`.
+- Datas armazenadas em UTC (`timestamptz`).
+- `tenant_id` obrigatório em toda entidade pertencente a uma organização (`tenant_members`, `sessions`, `api_keys`, `audit_events`).
+- Índices compostos iniciados por `tenant_id`.
+- `ON DELETE RESTRICT` nas chaves estrangeiras para `tenants` e `users`, impedindo exclusão em cascata de histórico e auditoria.
+- RLS como defesa adicional obrigatória (`ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY`), sem substituir autorização na camada de aplicação.
+
+## 2. Separação de Roles e Ambientes
+
+- **Role administrativa / migrações (`stacksign_admin`):** proprietária do banco, usada exclusivamente via `DATABASE_MIGRATION_URL` (e `TEST_DATABASE_MIGRATION_URL`) para executar `npm run db:migrate` e manutenção controlada.
+- **Role da aplicação (`stacksign_app`):** usada em runtime (`DATABASE_URL`) e nos testes de integração (`TEST_DATABASE_URL`), configurada com `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`.
+  - Possui `SELECT, INSERT, UPDATE, DELETE` em `users`, `tenants`, `tenant_members`, `sessions` e `api_keys`.
+  - Possui **apenas `SELECT, INSERT`** em `audit_events` (`UPDATE` e `DELETE` revogados + trigger defensivo `audit_events_no_update_delete`).
+- **Separação dev vs. testes:** o `docker-compose.yml` local provisiona dois bancos independentes: `stacksign_dev` e `stacksign_test`.
+
+## 3. Entidades Implementadas (Etapa 2)
+
+### `users` (global)
+`id`, `email_normalized` (unique), `name`, `password_hash`, `status`, `created_at`, `updated_at`.
+
+### `tenants`
+`id`, `name`, `slug` (unique), `status`, `plan_code`, `settings_json`, `created_at`, `updated_at`.
+
+### `tenant_members`
+`id`, `tenant_id`, `user_id`, `role` (`owner | admin | member | viewer`), `status` (`active | invited | suspended`), `created_at`.  
+Restrição única em `(tenant_id, user_id)` e índice `(tenant_id, status)`.
+
+### `sessions`
+`id`, `tenant_id`, `user_id`, `token_hash` (unique), `expires_at`, `revoked_at`, `ip_address`, `user_agent`, `created_at`.  
+Índices em `(tenant_id, user_id)` e `(expires_at)`.
+
+### `api_keys`
+`id`, `tenant_id`, `name`, `key_prefix`, `secret_hash` (unique), `scopes` (`text[]`), `last_used_at`, `expires_at`, `revoked_at`, `created_at`.  
+Índice composto em `(tenant_id, key_prefix)`. O segredo completo nunca é armazenado em texto aberto.
+
+### `audit_events` (append-only)
+`id`, `tenant_id`, `envelope_id` (nullable até criação de `envelopes`), `signer_id`, `event_type`, `occurred_at`, `actor_type`, `actor_id`, `metadata_json`, `previous_event_hash`, `event_hash`.  
+Índices compostos: `(tenant_id, occurred_at)`, `(tenant_id, envelope_id, occurred_at)` e `(tenant_id, event_type)`.
+
+> **Limitações da cadeia de hashes:** o encadeamento (`previous_event_hash` → `event_hash`) permite detectar adulteração retroativa de eventos, mas não impede por si só que um usuário administrativo com privilégios de superusuário/owner reescreva toda a cadeia. Para elevar a resistência em produção, combinar com backups imutáveis externos e âncoras periódicas fora do mesmo domínio administrativo.
+
+## 4. Isolamento Multi-Tenant e Transações
+
+- O contexto de tenant é aplicado exclusivamente no servidor via `withTenantTransaction(db, tenantId, fn)` (`src/infrastructure/database/tenant-context.ts`).
+- Internamente, a função abre uma transação (`db.transaction`) e executa `SELECT set_config('app.current_tenant_id', $tenantId, true)` (equivalente parametrizado a `SET LOCAL`).
+- Ao concluir (`COMMIT`) ou falhar (`ROLLBACK`), o PostgreSQL descarta automaticamente o setting da conexão, garantindo que conexões reutilizadas no pool `pg` nunca carreguem contexto de outra requisição.
+- Sem `app.current_tenant_id` definido, todas as políticas RLS avaliam como `false` (comportamento *fail-closed*).
+- **Limitação arquitetural importante:** o uso de variável de sessão customizada (`app.current_tenant_id`) para RLS é apenas uma camada adicional de defesa em profundidade e **não substitui** a autenticação, autorização e filtragem explícita na camada de aplicação. Além disso, **nunca** deve ser executado SQL arbitrário ou não confiável utilizando a role da aplicação (`stacksign_app`), pois código capaz de executar comandos SQL na mesma sessão/transação poderia invocar `set_config` e alterar o contexto do tenant.
+
+## 5. Entidades Previstas para Etapas Futuras
+
+Serão adicionadas na Fase 1 conforme o domínio for implementado: `envelopes`, `documents`, `signers`, `signer_authentications`, `signature_fields`, `outbox_events`, `webhooks`, `webhook_deliveries` e `verification_records`.
