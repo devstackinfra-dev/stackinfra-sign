@@ -17,7 +17,7 @@ Construir uma plataforma SaaS independente para criação, envio, assinatura, va
 - API versionada no mesmo domínio: `https://sign.stackinfra.com.br/api/v1`.
 - Cloudflare R2 privado para documentos permanentes.
 - Outbox transacional no PostgreSQL; sem Redis no MVP.
-- Um serviço web/API no primeiro deploy. O processamento assíncrono da Outbox executa por worker lógico no mesmo processo, com claim concorrente (`SELECT ... FOR UPDATE SKIP LOCKED` com recuperação integrada de leases expirados, `claim_token` para fencing e renovação de lease), backoff exponencial e rotina periódica autenticada por segredo operacional dedicado (`OUTBOX_PROCESSOR_SECRET`), com possibilidade de separação posterior. Segredos temporários de entrega (OTP/convite) usam criptografia autenticada (`APP_ENCRYPTION_KEY` com `key_version`) e descarte somente após entrega confirmada ou encerramento/expiração.
+- Um serviço web/API no primeiro deploy. O processamento assíncrono da Outbox executa por worker lógico no mesmo processo, com claim concorrente (`SELECT ... FOR UPDATE SKIP LOCKED` via role operacional dedicada `stacksign_outbox_runner` / `stacksign_outbox_owner` sem `BYPASSRLS`, com recuperação integrada de leases expirados, `claim_token` para fencing e renovação de lease), backoff exponencial e rotina periódica autenticada por segredo operacional dedicado (`OUTBOX_PROCESSOR_SECRET`), com possibilidade de separação posterior. Segredos temporários de entrega (OTP/convite) usam criptografia autenticada (`APP_ENCRYPTION_KEY` com `key_version`) e descarte somente após entrega confirmada ou encerramento/expiração.
 - Coolify como plataforma de deploy.
 - Integrações externas por adaptadores e webhooks.
 

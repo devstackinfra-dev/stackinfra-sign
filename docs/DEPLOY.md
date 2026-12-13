@@ -27,7 +27,9 @@ O envio de e-mails (convites e OTP) usa o adaptador desacoplado `EmailProvider`;
 Exemplos de nomes, sem valores:
 - `NODE_ENV`
 - `APP_URL`
-- `DATABASE_URL`
+- `DATABASE_URL` (role `stacksign_app`, `NOBYPASSRLS`)
+- `DATABASE_MIGRATION_URL` (role `stacksign_admin`, exclusiva para migrações DDL)
+- `DATABASE_OUTBOX_URL` (role `stacksign_outbox_runner`, `NOBYPASSRLS`, exclusiva para `outbox_claim_batch` e `outbox_purge_processed`)
 - `AUTH_SECRET`
 - `APP_ENCRYPTION_KEY` (AES-256-GCM para segredos temporários de entrega na Outbox)
 - `OUTBOX_PROCESSOR_SECRET` (autenticação exclusiva da Scheduled Task `/api/v1/outbox/process`)

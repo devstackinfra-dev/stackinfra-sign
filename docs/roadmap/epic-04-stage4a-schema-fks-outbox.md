@@ -32,15 +32,15 @@ Consolidar os contratos técnicos da Etapa 4, revisar a modelagem relacional det
 - [ ] Submeter a modelagem detalhada para revisão e aprovação formal antes de iniciar a implementação em `4A-2`.
 
 ### Subetapa 4A-2 — Migrations (`0008`–`0015`), Schemas Drizzle e Testes (Implementação) — ⬜ Não iniciada
-- [ ] `0008_envelopes.sql`: tabela `envelopes`, `CHECK` de status (`draft | pending | partially_signed | finalizing | completed | cancelled | expired | rejected | voided`), `UNIQUE (tenant_id, id)` e RLS.
-- [ ] `0009_documents_envelope_fk.sql`: `UNIQUE (tenant_id, id)`, `UNIQUE (tenant_id, envelope_id, id)` e FK composta `(tenant_id, envelope_id) -> envelopes(tenant_id, id)` (`MATCH SIMPLE`) em `documents`.
-- [ ] `0010_signers.sql`: tabela `signers`, `UNIQUE (tenant_id, id)`, `UNIQUE (tenant_id, envelope_id, id)`, FK composta para `envelopes`, unicidade de `order_index` e função `SECURITY DEFINER` `signing_lookup_signer_by_token_hash` sob `stacksign_auth_lookup` (`NOBYPASSRLS`).
+- [ ] `0008_envelopes.sql`: tabela `envelopes`, `CHECK` de status (`draft | pending | partially_signed | finalizing | completed | cancelled | expired | rejected | voided`), `UNIQUE (tenant_id, id)`, trigger `BEFORE INSERT` exigindo criação exclusiva em `draft` (e timestamps de ciclo de vida nulos) e RLS.
+- [ ] `0009_documents_envelope_fk.sql`: pré-check anti-órfãos, `UNIQUE (tenant_id, id)`, `UNIQUE (tenant_id, envelope_id, id)` e FK composta `(tenant_id, envelope_id) -> envelopes(tenant_id, id)` (`MATCH SIMPLE`) em `documents`.
+- [ ] `0010_signers.sql`: tabela `signers`, `UNIQUE (tenant_id, id)`, `UNIQUE (tenant_id, envelope_id, id)`, `UNIQUE (tenant_id, envelope_id, order_index)`, `UNIQUE (tenant_id, envelope_id, email_normalized)`, FK composta para `envelopes` e função `SECURITY DEFINER` `signing_lookup_signer_by_token_hash` sob `stacksign_auth_lookup` (`NOBYPASSRLS`).
 - [ ] `0011_signer_authentications.sql`: tabela `signer_authentications` (apenas `challenge_hash`) com FK composta para `signers(tenant_id, envelope_id, id)`.
-- [ ] `0012_signature_fields.sql`: tabela `signature_fields` com FKs compostas para `documents(tenant_id, envelope_id, id)` e `signers(tenant_id, envelope_id, id)` + `CHECK` de coordenadas normalizadas `0..1`.
-- [ ] `0013_envelope_artifacts.sql`: tabela `envelope_artifacts` (`original_reference | final_pdf`) com FK composta para `documents(tenant_id, envelope_id, id)`.
-- [ ] `0014_outbox_events.sql`: tabelas `outbox_events` e `outbox_delivery_secrets` (`UNIQUE (tenant_id, delivery_idempotency_key)`, `key_version`, `ciphertext`, `iv`, `auth_tag`).
+- [ ] `0012_signature_fields.sql`: tabela `signature_fields` com FKs compostas para `documents(tenant_id, envelope_id, id)` e `signers(tenant_id, envelope_id, id)` + `CHECK` de coordenadas normalizadas `0..1` e anti-`NaN`.
+- [ ] `0013_envelope_artifacts.sql`: tabela `envelope_artifacts` (`original_reference` com `document_id NOT NULL` e `final_pdf` único por envelope com `document_id IS NULL`), trigger de imutabilidade `BEFORE UPDATE OR DELETE` em `envelope_artifacts` e trigger `BEFORE UPDATE` em `envelopes` exigindo `final_pdf` + `completed_at` em `completed` e bloqueando reversão.
+- [ ] `0014_outbox_events.sql`: roles isoladas `stacksign_outbox_owner` (`NOLOGIN`, `NOBYPASSRLS`) e `stacksign_outbox_runner` (`NOBYPASSRLS`), `outbox_events` (`retry_count`, `total_attempts`, limites e `CHECK` anti-`pending` esgotado), `outbox_delivery_secrets` (tombstone zeroizado + trigger `BEFORE DELETE` >= 30 dias), `outbox_claim_batch` e `outbox_purge_processed`.
 - [ ] `0015_audit_envelope_signer_constraints.sql`: FKs compostas opcionais em `audit_events` + `CHECK (signer_id IS NULL OR envelope_id IS NOT NULL)`.
-- [ ] Atualizar schemas Drizzle e cobrir com testes de integração reais (RLS *fail-closed*, bloqueio cross-tenant e cross-envelope pelas FKs compostas, `signing_lookup_signer_by_token_hash`).
+- [ ] Atualizar schemas Drizzle e cobrir com testes de integração reais em PostgreSQL 16 (RLS *fail-closed*, bloqueio cross-tenant e cross-envelope pelas FKs compostas, `signing_lookup_signer_by_token_hash`, isolamento SQL de roles e os 9 critérios de purga/cascade).
 
 ### Subetapa 4A-3 — Worker Outbox, Criptografia e Processamento (Implementação) — ⬜ Não iniciada
 - [ ] Implementar criptografia autenticada AES-256-GCM (`APP_ENCRYPTION_KEY` com `key_version`) para `outbox_delivery_secrets`.

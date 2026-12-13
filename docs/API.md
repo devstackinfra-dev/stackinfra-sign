@@ -70,7 +70,7 @@
 | GET | `/envelopes/{id}/audit` | Consultar auditoria autorizada (`envelopes:read`) |
 | GET | `/envelopes/{id}/download` | Download autorizado do PDF final somente após `completed` (`envelopes:read`) |
 | POST | `/outbox/process` | Processar/recuperar lote limitado (`<= 50`) da Outbox; **exclusivo** para credencial interna (`X-Outbox-Secret` / `OUTBOX_PROCESSOR_SECRET`, bloqueado para API Keys de tenant); retorna apenas contadores |
-| POST | `/outbox/{id}/retry` | Rearmar evento `failed` **sem segredo efêmero eliminado** para `pending` (`owner`/`admin` do tenant dono ou `OUTBOX_PROCESSOR_SECRET`, `Idempotency-Key`; rejeita com `409` entregas com segredo descartado — que exigem novo desafio/token) |
+| POST | `/outbox/{id}/retry` | Rearmar evento `failed` **sem registro em `outbox_delivery_secrets`** (inclusive tombstone zeroizado) e com `retry_count < 20` para `pending` (exclusivo para sessão `owner`/`admin` do tenant dono em `withTenantTransaction`, `Idempotency-Key` obrigatório, auditoria `outbox.retry_requested`; rejeita `OUTBOX_PROCESSOR_SECRET`, `member`, `viewer` e API Keys) |
 | GET | `/signing/{token}` | Área pública: validar token via `SECURITY DEFINER` e obter apresentação segura |
 | POST | `/signing/{token}/view` | Área pública: registrar visualização |
 | POST | `/signing/{token}/otp` | Área pública: solicitar OTP (`Idempotency-Key` + rate limit) |
