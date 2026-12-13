@@ -19,6 +19,7 @@ import { getDefaultStorageProvider, type StorageProvider } from "@/infrastructur
 import { appendAuditEvent } from "@/modules/audit";
 import { AuthDomainError } from "@/modules/auth";
 import type { EnvelopeActor } from "@/modules/envelopes";
+import { createVerificationRecordInTx } from "@/modules/verification";
 
 export function convertNormalizedToPdfRect(
   pageWidth: number,
@@ -284,6 +285,14 @@ export async function consolidateEnvelopePdfInTx(
       ),
     );
 
+  const { code: verificationCode } = await createVerificationRecordInTx(tx, {
+    tenantId: input.tenantId,
+    envelopeId: input.envelopeId,
+    envelopeStatus: "completed",
+    finalPdfSha256: storedSha256,
+    completedAt: completionTimestamp,
+  });
+
   await appendAuditEvent(tx, {
     tenantId: input.tenantId,
     envelopeId: input.envelopeId,
@@ -293,6 +302,7 @@ export async function consolidateEnvelopePdfInTx(
       final_pdf_object_key: objectKey,
       final_pdf_sha256: storedSha256,
       final_pdf_size_bytes: storedBytes.length,
+      verification_code: verificationCode,
     },
   });
 

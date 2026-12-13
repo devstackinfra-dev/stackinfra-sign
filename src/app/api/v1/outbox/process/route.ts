@@ -1,9 +1,15 @@
 import { timingSafeEqualSecret } from "@/infrastructure/crypto";
 import { getDb, getOutboxDb } from "@/infrastructure/database";
 import { getOutboxHandlers, processOutboxBatch } from "@/infrastructure/outbox";
+import { registerNotificationOutboxHandlers } from "@/modules/notifications";
+import { registerPdfConsolidationOutboxHandler } from "@/modules/pdf";
+import { registerWebhookOutboxHandler } from "@/modules/webhooks";
 import { getOrCreateRequestId, handleDomainError, jsonError, jsonOk } from "@/shared/http";
 
 export async function POST(request: Request) {
+  registerNotificationOutboxHandlers();
+  registerPdfConsolidationOutboxHandler();
+  registerWebhookOutboxHandler();
   const requestId = getOrCreateRequestId(request);
 
   // Bloqueia sessões e API Keys de tenant; aceita exclusivamente X-Outbox-Secret
