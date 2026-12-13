@@ -199,7 +199,7 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
 
       const setCookie = regRes.headers.get("set-cookie");
       expect(setCookie).toContain("HttpOnly");
-      expect(setCookie).toContain("SameSite=Lax");
+      expect(setCookie).toMatch(/SameSite=Lax/i);
       expect(setCookie).toContain("Path=/");
 
       const cookiePair = extractCookieValue(setCookie);
