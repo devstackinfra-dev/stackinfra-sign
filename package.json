@@ -12,7 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "node --experimental-strip-types src/infrastructure/database/migrate.ts"
+    "db:migrate": "node scripts/db-migrate.mjs"
   },
   "dependencies": {
     "class-variance-authority": "0.7.1",
