@@ -10,7 +10,6 @@ import {
   documents,
   envelopeArtifacts,
   envelopes,
-  outboxDeliverySecrets,
   outboxEvents,
   signatureFields,
   signerAuthentications,

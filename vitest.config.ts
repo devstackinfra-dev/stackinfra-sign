@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: "node",
+    fileParallelism: false,
     include: ["tests/**/*.test.ts", "tests/**/*.test.tsx"],
   },
   resolve: {
