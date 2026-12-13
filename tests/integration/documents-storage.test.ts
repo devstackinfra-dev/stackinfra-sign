@@ -48,6 +48,7 @@ class FakePrivateR2Storage implements StorageProvider {
   failNextPut = false;
   corruptNextRead = false;
   failNextDelete = false;
+  failNextSignedUrl = false;
   putDelayMs = 0;
   onPutStart: ((objectKey: string) => Promise<void>) | null = null;
 
@@ -95,6 +96,10 @@ class FakePrivateR2Storage implements StorageProvider {
     ttlSeconds: number,
     downloadFilename: string,
   ): Promise<string> {
+    if (this.failNextSignedUrl) {
+      this.failNextSignedUrl = false;
+      throw new Error("Simulated R2 presigner error");
+    }
     return `https://private-r2.invalid/${encodeURIComponent(objectKey)}?X-Amz-Expires=${ttlSeconds}&filename=${encodeURIComponent(downloadFilename)}`;
   }
 
@@ -754,6 +759,77 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
       expect(recWithDeleteErr.status).toBe(200);
       const recErrJson = await recWithDeleteErr.json();
       expect(recErrJson.reconciliation.storageDeleteFailures).toBeGreaterThanOrEqual(1);
+
+      // 5. Falha na geração da URL assinada NÃO grava document.downloaded; sucesso grava sem vazar URL
+      const availUpload = await uploadDocumentRoute(
+        buildMultipartRequest(`${origin}/api/v1/documents`, "dl-audit.pdf", pdfBytes, {
+          origin,
+          cookie: orgA.cookie,
+          "idempotency-key": `dl-audit-${runId}`,
+        }),
+      );
+      expect(availUpload.status).toBe(201);
+      const availDoc = (await availUpload.json()).document;
+
+      fakeStorage.failNextSignedUrl = true;
+      const failedDl = await downloadDocumentRoute(
+        new Request(`${origin}/api/v1/documents/${availDoc.id}/download`, {
+          headers: { cookie: orgA.cookie },
+        }),
+        { params: Promise.resolve({ id: availDoc.id }) },
+      );
+      expect(failedDl.status).toBe(500);
+
+      const eventsAfterFail = await withTenantTransaction(appDb, orgA.tenantId, async (tx) =>
+        tx.select().from(auditEvents).where(eq(auditEvents.eventType, "document.downloaded")),
+      );
+      const docEventsAfterFail = eventsAfterFail.filter(
+        (e) => (e.metadataJson as { documentId?: string })?.documentId === availDoc.id,
+      );
+      expect(docEventsAfterFail.length).toBe(0);
+
+      const okDl = await downloadDocumentRoute(
+        new Request(`${origin}/api/v1/documents/${availDoc.id}/download`, {
+          headers: { cookie: orgA.cookie },
+        }),
+        { params: Promise.resolve({ id: availDoc.id }) },
+      );
+      expect(okDl.status).toBe(200);
+      const okDlBody = await okDl.json();
+      expect(okDlBody.downloadUrl).toContain("https://private-r2.invalid/");
+
+      const eventsAfterOk = await withTenantTransaction(appDb, orgA.tenantId, async (tx) =>
+        tx.select().from(auditEvents).where(eq(auditEvents.eventType, "document.downloaded")),
+      );
+      const docEventsAfterOk = eventsAfterOk.filter(
+        (e) => (e.metadataJson as { documentId?: string })?.documentId === availDoc.id,
+      );
+      expect(docEventsAfterOk.length).toBe(1);
+      expect(JSON.stringify(docEventsAfterOk[0]?.metadataJson)).not.toContain("private-r2.invalid");
+
+      // 6. Reconciliação preserva documentos available e replay idempotente retorna mesmo ID após commit
+      const recPreserve = await reconcileDocumentsRoute(
+        new Request(`${origin}/api/v1/documents/reconcile`, {
+          method: "POST",
+          headers: { origin, cookie: orgA.cookie },
+        }),
+      );
+      expect(recPreserve.status).toBe(200);
+      const [stillAvailable] = await withTenantTransaction(appDb, orgA.tenantId, async (tx) =>
+        tx.select().from(documents).where(eq(documents.id, availDoc.id)),
+      );
+      expect(stillAvailable?.status).toBe("available");
+      expect(fakeStorage.objects.has(stillAvailable!.objectKey)).toBe(true);
+
+      const replayAfterCommit = await uploadDocumentRoute(
+        buildMultipartRequest(`${origin}/api/v1/documents`, "dl-audit.pdf", pdfBytes, {
+          origin,
+          cookie: orgA.cookie,
+          "idempotency-key": `dl-audit-${runId}`,
+        }),
+      );
+      expect(replayAfterCommit.status).toBe(201);
+      expect((await replayAfterCommit.json()).document.id).toBe(availDoc.id);
     });
   },
 );

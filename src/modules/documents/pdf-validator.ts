@@ -4,8 +4,12 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
+import { Worker } from "node:worker_threads";
 import { fileTypeFromFile } from "file-type";
 import { PDFDocument } from "pdf-lib";
+
+// Mantém referência estática para garantir rastreamento pelo Next.js output file tracing
+void PDFDocument;
 
 export class DocumentValidationError extends Error {
   constructor(
@@ -212,9 +216,134 @@ export async function cleanupStaleTempFiles(maxAgeMs: number): Promise<number> {
   return removed;
 }
 
+const DEFAULT_PDF_WORKER_SCRIPT = `
+const { parentPort, workerData } = require("node:worker_threads");
+const fsp = require("node:fs/promises");
+const { PDFDocument } = require("pdf-lib");
+
+(async () => {
+  try {
+    const bytes = await fsp.readFile(workerData.tempPath);
+    const pdf = await PDFDocument.load(bytes, {
+      ignoreEncryption: false,
+      throwOnInvalidObject: true,
+    });
+    const pageCount = pdf.getPageCount();
+    parentPort.postMessage({ ok: true, pageCount });
+  } catch (err) {
+    parentPort.postMessage({
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+})();
+`;
+
+export async function runPdfWorkerValidation(
+  tempPath: string,
+  timeoutMs: number,
+  workerScript = DEFAULT_PDF_WORKER_SCRIPT,
+): Promise<{ pageCount: number }> {
+  return new Promise<{ pageCount: number }>((resolve, reject) => {
+    const worker = new Worker(workerScript, {
+      eval: true,
+      workerData: { tempPath },
+    });
+
+    let settled = false;
+    let timedOut = false;
+    let handlingResult = false;
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const timer = setTimeout(() => {
+      if (handlingResult || settled) return;
+      timedOut = true;
+      void worker.terminate().finally(() => {
+        finish(() =>
+          reject(
+            new DocumentValidationError(
+              408,
+              "DOCUMENT_REJECTED",
+              "Tempo limite excedido durante validação estrutural do PDF.",
+            ),
+          ),
+        );
+      });
+    }, timeoutMs);
+
+    worker.on("message", (msg: { ok: boolean; pageCount?: number; message?: string }) => {
+      if (timedOut || handlingResult) return;
+      handlingResult = true;
+      clearTimeout(timer);
+      if (msg.ok) {
+        const pageCount = msg.pageCount ?? 0;
+        void worker.terminate().finally(() => {
+          if (pageCount < 1) {
+            finish(() =>
+              reject(
+                new DocumentValidationError(400, "DOCUMENT_REJECTED", "PDF sem páginas válidas."),
+              ),
+            );
+          } else {
+            finish(() => resolve({ pageCount }));
+          }
+        });
+      } else {
+        void worker.terminate().finally(() => {
+          finish(() =>
+            reject(
+              new DocumentValidationError(
+                400,
+                "DOCUMENT_REJECTED",
+                "Estrutura do PDF inválida, corrompida ou protegida por senha.",
+              ),
+            ),
+          );
+        });
+      }
+    });
+
+    worker.on("error", () => {
+      if (timedOut || handlingResult) return;
+      handlingResult = true;
+      clearTimeout(timer);
+      void worker.terminate().finally(() => {
+        finish(() =>
+          reject(
+            new DocumentValidationError(
+              400,
+              "DOCUMENT_REJECTED",
+              "Falha interna ao validar estrutura do PDF.",
+            ),
+          ),
+        );
+      });
+    });
+
+    worker.on("exit", (code) => {
+      if (timedOut || settled || handlingResult) return;
+      finish(() =>
+        reject(
+          new DocumentValidationError(
+            400,
+            "DOCUMENT_REJECTED",
+            `Validação do PDF encerrada inesperadamente (código ${code}).`,
+          ),
+        ),
+      );
+    });
+  });
+}
+
 /**
  * Validação real do arquivo PDF: magic bytes via `file-type`, controle de concorrência/memória
- * e inspeção estrutural via `pdf-lib` com timeout.
+ * e inspeção estrutural em `node:worker_threads` com encerramento efetivo via `worker.terminate()`.
  */
 export async function validatePdfTempFile(
   tempPath: string,
@@ -222,6 +351,7 @@ export async function validatePdfTempFile(
     maxBytes?: number;
     maxConcurrency?: number;
     timeoutMs?: number;
+    workerScript?: string;
   } = {},
 ): Promise<{ pageCount: number }> {
   const maxBytes = options.maxBytes ?? 20_971_520;
@@ -247,45 +377,7 @@ export async function validatePdfTempFile(
   }
 
   return withPdfValidationSlot(maxConcurrency, async () => {
-    const bytes = await fsp.readFile(tempPath);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const pdf = await Promise.race([
-        PDFDocument.load(bytes, {
-          ignoreEncryption: false,
-          throwOnInvalidObject: true,
-        }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(
-              new DocumentValidationError(
-                408,
-                "DOCUMENT_REJECTED",
-                "Tempo limite excedido durante validação estrutural do PDF.",
-              ),
-            );
-          }, timeoutMs);
-        }),
-      ]);
-      const pageCount = pdf.getPageCount();
-      if (pageCount < 1) {
-        throw new DocumentValidationError(
-          400,
-          "DOCUMENT_REJECTED",
-          "PDF sem páginas válidas.",
-        );
-      }
-      return { pageCount };
-    } catch (err) {
-      if (err instanceof DocumentValidationError) throw err;
-      throw new DocumentValidationError(
-        400,
-        "DOCUMENT_REJECTED",
-        "Estrutura do PDF inválida, corrompida ou protegida por senha.",
-      );
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    return runPdfWorkerValidation(tempPath, timeoutMs, options.workerScript);
   });
 }
 

@@ -448,21 +448,40 @@ export async function uploadDocumentFromStream(
           };
         });
       } catch (dbErr) {
-        // Falha de banco após persistência no R2: garante que documento nunca fique disponível
-        // e remove objeto órfão desta tentativa (ou reconciliação limpará se falhar).
-        await storage.deleteObject(objectKey).catch(() => undefined);
-        await withTenantTransaction(db, actor.tenantId, async (tx) => {
-          await tx
-            .update(documents)
-            .set({ status: "failed", failureReason: "Falha ao confirmar conclusão no banco de dados." })
-            .where(
-              and(
-                eq(documents.id, documentId),
-                eq(documents.tenantId, actor.tenantId),
-                eq(documents.status, "uploading"),
-              ),
-            );
-        }).catch(() => undefined);
+        // Falha ambígua após persistência no R2: nunca presumir que houve rollback.
+        // Verifica no banco se o COMMIT já efetivou `available` antes de limpar o objeto.
+        const persisted = await withTenantTransaction(db, actor.tenantId, async (tx) => {
+          const [row] = await tx
+            .select()
+            .from(documents)
+            .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)))
+            .limit(1);
+          return row ?? null;
+        }).catch(() => null);
+
+        if (persisted?.status === "available") {
+          return {
+            requestHash,
+            status: 201,
+            document: toPublicDocument(persisted),
+          };
+        }
+
+        if (persisted?.status === "uploading" || persisted?.status === "upload_pending") {
+          await storage.deleteObject(objectKey).catch(() => undefined);
+          await withTenantTransaction(db, actor.tenantId, async (tx) => {
+            await tx
+              .update(documents)
+              .set({ status: "failed", failureReason: "Falha ao confirmar conclusão no banco de dados." })
+              .where(
+                and(
+                  eq(documents.id, documentId),
+                  eq(documents.tenantId, actor.tenantId),
+                  inArray(documents.status, ["upload_pending", "uploading"]),
+                ),
+              );
+          }).catch(() => undefined);
+        }
         throw dbErr;
       }
 
@@ -580,26 +599,33 @@ export async function authorizeDocumentDownload(
       );
     }
 
+    return row;
+  });
+
+  const downloadUrl = await withStorageTimeout(
+    storage.getSignedDownloadUrl(
+      docRow.objectKey,
+      policy.DOCUMENT_DOWNLOAD_URL_TTL_SECONDS,
+      docRow.originalFilename,
+    ),
+    policy.DOCUMENT_STORAGE_TIMEOUT_MS,
+    "getSignedDownloadUrl",
+  );
+
+  // Grava auditoria somente após geração bem-sucedida da URL assinada (sem registrar a URL)
+  await withTenantTransaction(db, actor.tenantId, async (tx) => {
     await appendAuditEvent(tx, {
       tenantId: actor.tenantId,
-      envelopeId: row.envelopeId,
+      envelopeId: docRow.envelopeId,
       eventType: "document.downloaded",
       actorType: actor.actorType,
       actorId: actor.actorId,
       metadata: {
-        documentId: row.id,
+        documentId: docRow.id,
         ttlSeconds: policy.DOCUMENT_DOWNLOAD_URL_TTL_SECONDS,
       },
     });
-
-    return row;
   });
-
-  const downloadUrl = await storage.getSignedDownloadUrl(
-    docRow.objectKey,
-    policy.DOCUMENT_DOWNLOAD_URL_TTL_SECONDS,
-    docRow.originalFilename,
-  );
 
   return {
     downloadUrl,

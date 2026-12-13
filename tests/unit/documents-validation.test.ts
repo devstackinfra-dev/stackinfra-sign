@@ -159,4 +159,64 @@ describe("Documents PDF validation & streaming", () => {
       await fsp.rm(freshFile, { force: true });
     }
   });
+
+  it("terminates PDF worker on timeout, holds semaphore slot until exit, and handles worker crashes", async () => {
+    const validBytes = await createValidPdfBytes();
+    const pdfPath = path.join(os.tmpdir(), `worker-test-${Date.now()}.pdf`);
+    await fsp.writeFile(pdfPath, validBytes);
+
+    try {
+      // 1. Timeout encerra o Worker e mantém o semáforo (maxConcurrency=1) ocupado até o término
+      const slowWorker = `setInterval(() => {}, 50);`;
+      const order: string[] = [];
+
+      const p1 = validatePdfTempFile(pdfPath, {
+        maxConcurrency: 1,
+        timeoutMs: 80,
+        workerScript: slowWorker,
+      }).catch((err) => {
+        order.push("first_terminated");
+        return err;
+      });
+
+      // Garante que p1 ocupe o semáforo antes de p2 entrar na fila
+      await new Promise((r) => setTimeout(r, 25));
+
+      const fastWorker = `
+        const { parentPort } = require("node:worker_threads");
+        setTimeout(() => parentPort.postMessage({ ok: true, pageCount: 1 }), 20);
+      `;
+      const p2 = validatePdfTempFile(pdfPath, {
+        maxConcurrency: 1,
+        timeoutMs: 5000,
+        workerScript: fastWorker,
+      }).then((res) => {
+        order.push("second_completed");
+        return res;
+      });
+
+      const [err1, res2] = await Promise.all([p1, p2]);
+      expect(err1).toBeInstanceOf(Error);
+      expect(err1.message).toMatch(/tempo limite/i);
+      expect(res2.pageCount).toBe(1);
+      expect(order).toEqual(["first_terminated", "second_completed"]);
+
+      // 2. Erro não tratado no Worker e saída inesperada (exit 2)
+      await expect(
+        validatePdfTempFile(pdfPath, {
+          timeoutMs: 2000,
+          workerScript: `throw new Error("boom");`,
+        }),
+      ).rejects.toThrow(/falha interna/i);
+
+      await expect(
+        validatePdfTempFile(pdfPath, {
+          timeoutMs: 2000,
+          workerScript: `process.exit(2);`,
+        }),
+      ).rejects.toThrow(/inesperadamente/i);
+    } finally {
+      await fsp.rm(pdfPath, { force: true });
+    }
+  });
 });
