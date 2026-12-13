@@ -25,13 +25,13 @@ export async function extractPdfUploadStream(
   const contentType = request.headers.get("content-type") ?? "";
   const nodeBody = Readable.fromWeb(request.body as unknown as WebReadableStream);
 
-  if (contentType.startsWith("application/pdf")) {
+  if (contentType.toLowerCase().startsWith("application/pdf")) {
     const filename = request.headers.get("x-document-filename") ?? "document.pdf";
-    const envelopeId = request.headers.get("x-envelope-id") ?? null;
+    const envelopeId = request.headers.get("x-envelope-id")?.trim() || null;
     return { filename, envelopeId, stream: nodeBody };
   }
 
-  if (!contentType.includes("multipart/form-data")) {
+  if (!contentType.toLowerCase().includes("multipart/form-data")) {
     throw new DocumentValidationError(
       400,
       "VALIDATION_ERROR",
@@ -42,6 +42,7 @@ export async function extractPdfUploadStream(
   return new Promise<ExtractedPdfStream>((resolve, reject) => {
     let settled = false;
     let envelopeId: string | null = null;
+    let activeFileStream: Readable | null = null;
 
     const busboy = Busboy({
       headers: { "content-type": contentType },
@@ -67,6 +68,7 @@ export async function extractPdfUploadStream(
         return;
       }
       settled = true;
+      activeFileStream = fileStream;
       resolve({
         filename: info.filename || "document.pdf",
         envelopeId,
@@ -78,6 +80,8 @@ export async function extractPdfUploadStream(
       if (!settled) {
         settled = true;
         reject(new DocumentValidationError(400, "VALIDATION_ERROR", `Multipart inválido: ${String(err)}`));
+      } else {
+        activeFileStream?.destroy(err instanceof Error ? err : new Error(String(err)));
       }
     });
 
@@ -91,7 +95,29 @@ export async function extractPdfUploadStream(
     nodeBody.on("error", (err) => {
       if (!settled) {
         settled = true;
+        busboy.destroy();
         reject(err);
+      } else {
+        activeFileStream?.destroy(err);
+        busboy.destroy();
+      }
+    });
+
+    nodeBody.on("close", () => {
+      if (!nodeBody.readableEnded) {
+        const abortErr = new DocumentValidationError(
+          400,
+          "DOCUMENT_REJECTED",
+          "Upload interrompido antes da conclusão.",
+        );
+        if (!settled) {
+          settled = true;
+          busboy.destroy();
+          reject(abortErr);
+        } else {
+          activeFileStream?.destroy(abortErr);
+          busboy.destroy();
+        }
       }
     });
 

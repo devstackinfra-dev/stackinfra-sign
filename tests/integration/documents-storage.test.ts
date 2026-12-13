@@ -510,5 +510,66 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
       );
       expect(writeUpload.status).toBe(201);
     });
+
+    it("serializa requisições simultâneas com mesma Idempotency-Key e rejeita envelopeId inválido", async () => {
+      const org = await registerOrg("idemp-concurrent");
+      const pdfBytes = await createSamplePdfBuffer();
+      const concurrentKey = `idem-race-${runId}`;
+
+      // 1. Duas requisições simultâneas com a mesma Idempotency-Key e mesmo PDF
+      const [res1, res2] = await Promise.all([
+        uploadDocumentRoute(
+          buildMultipartRequest(`${origin}/api/v1/documents`, "race.pdf", pdfBytes, {
+            origin,
+            cookie: org.cookie,
+            idempotencyKey: concurrentKey,
+          }),
+        ),
+        uploadDocumentRoute(
+          buildMultipartRequest(`${origin}/api/v1/documents`, "race.pdf", pdfBytes, {
+            origin,
+            cookie: org.cookie,
+            idempotencyKey: concurrentKey,
+          }),
+        ),
+      ]);
+
+      expect(res1.status).toBe(201);
+      expect(res2.status).toBe(201);
+      const body1 = await res1.json();
+      const body2 = await res2.json();
+      expect(body1.document.id).toBe(body2.document.id);
+
+      // 2. Mesma Idempotency-Key simultânea com payloads diferentes -> 201 e 409
+      const diffKey = `idem-diff-${runId}`;
+      const [diff1, diff2] = await Promise.all([
+        uploadDocumentRoute(
+          buildMultipartRequest(`${origin}/api/v1/documents`, "a.pdf", pdfBytes, {
+            origin,
+            cookie: org.cookie,
+            idempotencyKey: diffKey,
+          }),
+        ),
+        uploadDocumentRoute(
+          buildMultipartRequest(`${origin}/api/v1/documents`, "b.pdf", pdfBytes, {
+            origin,
+            cookie: org.cookie,
+            idempotencyKey: diffKey,
+          }),
+        ),
+      ]);
+      const statuses = [diff1.status, diff2.status].sort((a, b) => a - b);
+      expect(statuses).toEqual([201, 409]);
+
+      // 3. envelopeId inválido deve retornar 400 VALIDATION_ERROR (nunca 500)
+      const invalidEnvRes = await uploadDocumentRoute(
+        buildMultipartRequest(`${origin}/api/v1/documents`, "invalid-env.pdf", pdfBytes, {
+          origin,
+          cookie: org.cookie,
+          envelopeId: "not-a-uuid",
+        }),
+      );
+      expect(invalidEnvRes.status).toBe(400);
+    });
   },
 );

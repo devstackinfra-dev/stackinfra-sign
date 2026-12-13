@@ -82,4 +82,24 @@ describe("Documents PDF validation & streaming", () => {
     expect(r2.R2_ENDPOINT).toBe("https://acc123.r2.cloudflarestorage.com");
     expect(r2.R2_REGION).toBe("auto");
   });
+
+  it("cleans up temp file immediately when upload stream is aborted mid-transfer", async () => {
+    const beforeFiles = (await fsp.readdir(os.tmpdir())).filter((f) =>
+      f.startsWith("stacksign-upload-"),
+    );
+
+    const stream = new Readable({ read() {} });
+    const promise = streamToTempWithSha256(stream, 1024 * 1024, 30_000);
+
+    stream.push(Buffer.from("%PDF-1.7\npartial-content"));
+    // Simula interrupção abrupta do cliente antes do fim do stream
+    setTimeout(() => stream.destroy(), 15);
+
+    await expect(promise).rejects.toThrow(/interrompido/i);
+
+    const afterFiles = (await fsp.readdir(os.tmpdir())).filter((f) =>
+      f.startsWith("stacksign-upload-"),
+    );
+    expect(afterFiles.length).toBeLessThanOrEqual(beforeFiles.length);
+  });
 });

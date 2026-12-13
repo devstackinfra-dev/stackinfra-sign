@@ -53,8 +53,8 @@ export async function recordIdempotencyResult(
     responseStatus: number;
     responseBody: Record<string, unknown>;
   },
-): Promise<void> {
-  await tx
+): Promise<{ recorded: boolean }> {
+  const inserted = await tx
     .insert(idempotencyKeys)
     .values({
       tenantId: input.tenantId,
@@ -64,5 +64,8 @@ export async function recordIdempotencyResult(
       responseStatus: input.responseStatus,
       responseBodyJson: input.responseBody,
     })
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning({ id: idempotencyKeys.id });
+
+  return { recorded: inserted.length > 0 };
 }

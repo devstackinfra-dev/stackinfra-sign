@@ -62,6 +62,13 @@ function toPublicDocument(row: typeof documents.$inferSelect): PublicDocumentMet
   };
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const inflightIdempotency = new Map<
+  string,
+  Promise<{ requestHash: string; status: number; document: PublicDocumentMetadata }>
+>();
+
 export function buildDocumentObjectKey(tenantId: string, documentId: string): string {
   const randomPart = crypto.randomUUID();
   return `tenants/${tenantId}/original/${documentId}-${randomPart}.pdf`;
@@ -82,6 +89,10 @@ export async function uploadDocumentFromStream(
 
   const policy = parseDocumentPolicyEnv();
   const safeFilename = sanitizeOriginalFilename(input.filename);
+  const envelopeId = input.envelopeId?.trim() || null;
+  if (envelopeId && !UUID_REGEX.test(envelopeId)) {
+    throw new DocumentValidationError(400, "VALIDATION_ERROR", "envelopeId inválido.");
+  }
   const idempotencyRoute = "POST:/api/v1/documents";
 
   // 1. Faz streaming para arquivo temporário calculando SHA-256 e impondo limite de tamanho
@@ -92,197 +103,273 @@ export async function uploadDocumentFromStream(
   );
 
   const requestHash = sha256Hex(
-    `${safeFilename}:${input.envelopeId ?? ""}:${streamed.sha256Hex}`,
+    `${safeFilename}:${envelopeId ?? ""}:${streamed.sha256Hex}`,
   );
 
-  try {
-    // 2. Verifica Idempotency-Key antes de criar novo registro
-    if (input.idempotencyKey) {
-      const replay = await withTenantTransaction(db, actor.tenantId, async (tx) =>
-        findIdempotencyReplay(tx, {
-          tenantId: actor.tenantId,
-          route: idempotencyRoute,
-          idempotencyKey: input.idempotencyKey!,
-          requestHash,
-        }),
-      );
-      if (replay) {
-        return {
-          status: replay.status,
-          document: replay.body.document as PublicDocumentMetadata,
-        };
-      }
-    }
-
-    // 3. Cria registro inicial em `upload_pending`
-    const documentId = crypto.randomUUID();
-    const objectKey = buildDocumentObjectKey(actor.tenantId, documentId);
-
-    await withTenantTransaction(db, actor.tenantId, async (tx) => {
-      await tx.insert(documents).values({
-        id: documentId,
-        tenantId: actor.tenantId,
-        envelopeId: input.envelopeId ?? null,
-        originalFilename: safeFilename,
-        objectKey,
-        storageProvider: storage.providerName,
-        contentType: "application/pdf",
-        sizeBytes: streamed.sizeBytes,
-        sha256Hash: streamed.sha256Hex,
-        status: "upload_pending",
-        uploadedByUserId: actor.userId,
-      });
-
-      await appendAuditEvent(tx, {
-        tenantId: actor.tenantId,
-        envelopeId: input.envelopeId ?? null,
-        eventType: "document.upload_started",
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        metadata: {
-          documentId,
-          sizeBytes: streamed.sizeBytes,
-        },
-      });
-    });
-
-    // 4. Validação real do PDF (file-type + pdf-lib)
+  const executeUpload = async (): Promise<{
+    requestHash: string;
+    status: number;
+    document: PublicDocumentMetadata;
+  }> => {
     try {
-      await withTenantTransaction(db, actor.tenantId, async (tx) => {
-        await tx
-          .update(documents)
-          .set({ status: "validating" })
-          .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
-      });
-
-      await validatePdfTempFile(streamed.tempPath);
-    } catch (err) {
-      const reason =
-        err instanceof DocumentValidationError ? err.message : "PDF inválido ou rejeitado.";
-      await withTenantTransaction(db, actor.tenantId, async (tx) => {
-        await tx
-          .update(documents)
-          .set({ status: "rejected", failureReason: reason })
-          .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
-
-        await appendAuditEvent(tx, {
-          tenantId: actor.tenantId,
-          envelopeId: input.envelopeId ?? null,
-          eventType: "document.upload_rejected",
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          metadata: { documentId, reason },
-        });
-      });
-      throw err;
-    }
-
-    // 5. Envia para o storage privado (R2) via stream
-    try {
-      await withTenantTransaction(db, actor.tenantId, async (tx) => {
-        await tx
-          .update(documents)
-          .set({ status: "uploading" })
-          .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
-      });
-
-      const fileStream = fs.createReadStream(streamed.tempPath);
-      await storage.putObject({
-        objectKey,
-        body: fileStream,
-        contentType: "application/pdf",
-        contentLength: streamed.sizeBytes,
-        sha256Base64: streamed.sha256Base64,
-      });
-
-      // 6. Confirma existência e integridade real dos bytes armazenados no R2
-      const head = await storage.headObject(objectKey);
-      if (!head.exists) {
-        throw new Error("Objeto ausente no storage após upload.");
-      }
-
-      const storedStream = await storage.getObjectStream(objectKey);
-      const storedIntegrity = await computeStreamSha256Hex(storedStream);
-      if (
-        storedIntegrity.sha256Hex !== streamed.sha256Hex ||
-        storedIntegrity.sizeBytes !== streamed.sizeBytes
-      ) {
-        await storage.deleteObject(objectKey).catch(() => undefined);
-        throw new DocumentValidationError(
-          422,
-          "DOCUMENT_REJECTED",
-          "Integridade divergente após armazenamento no R2.",
-        );
-      }
-    } catch (err) {
-      const reason =
-        err instanceof DocumentValidationError
-          ? err.message
-          : "Falha ao persistir ou verificar objeto no storage.";
-      await withTenantTransaction(db, actor.tenantId, async (tx) => {
-        await tx
-          .update(documents)
-          .set({ status: "failed", failureReason: reason })
-          .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
-
-        await appendAuditEvent(tx, {
-          tenantId: actor.tenantId,
-          envelopeId: input.envelopeId ?? null,
-          eventType: "document.upload_failed",
-          actorType: actor.actorType,
-          actorId: actor.actorId,
-          metadata: { documentId, reason },
-        });
-      });
-      if (err instanceof DocumentValidationError) throw err;
-      throw new AuthDomainError(502, "INTERNAL_ERROR", "Falha ao armazenar documento.");
-    }
-
-    // 7. Marca como `available` apenas após confirmação de integridade
-    const finalDoc = await withTenantTransaction(db, actor.tenantId, async (tx) => {
-      const [updated] = await tx
-        .update(documents)
-        .set({
-          status: "available",
-          validatedAt: new Date(),
-          failureReason: null,
-        })
-        .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)))
-        .returning();
-
-      const publicDoc = toPublicDocument(updated!);
-
-      await appendAuditEvent(tx, {
-        tenantId: actor.tenantId,
-        envelopeId: input.envelopeId ?? null,
-        eventType: "document.upload_completed",
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        metadata: {
-          documentId,
-          sha256Hash: publicDoc.sha256Hash,
-          sizeBytes: publicDoc.sizeBytes,
-        },
-      });
-
+      // 2. Verifica Idempotency-Key antes de criar novo registro
       if (input.idempotencyKey) {
-        await recordIdempotencyResult(tx, {
-          tenantId: actor.tenantId,
-          route: idempotencyRoute,
-          idempotencyKey: input.idempotencyKey,
-          requestHash,
-          responseStatus: 201,
-          responseBody: { document: publicDoc },
-        });
+        const replay = await withTenantTransaction(db, actor.tenantId, async (tx) =>
+          findIdempotencyReplay(tx, {
+            tenantId: actor.tenantId,
+            route: idempotencyRoute,
+            idempotencyKey: input.idempotencyKey!,
+            requestHash,
+          }),
+        );
+        if (replay) {
+          return {
+            requestHash,
+            status: replay.status,
+            document: replay.body.document as PublicDocumentMetadata,
+          };
+        }
       }
 
-      return publicDoc;
-    });
+      // 3. Cria registro inicial em `upload_pending`
+      const documentId = crypto.randomUUID();
+      const objectKey = buildDocumentObjectKey(actor.tenantId, documentId);
 
-    return { status: 201, document: finalDoc };
-  } finally {
-    await fsp.rm(streamed.tempPath, { force: true }).catch(() => undefined);
+      await withTenantTransaction(db, actor.tenantId, async (tx) => {
+        await tx.insert(documents).values({
+          id: documentId,
+          tenantId: actor.tenantId,
+          envelopeId,
+          originalFilename: safeFilename,
+          objectKey,
+          storageProvider: storage.providerName,
+          contentType: "application/pdf",
+          sizeBytes: streamed.sizeBytes,
+          sha256Hash: streamed.sha256Hex,
+          status: "upload_pending",
+          uploadedByUserId: actor.userId,
+        });
+
+        await appendAuditEvent(tx, {
+          tenantId: actor.tenantId,
+          envelopeId,
+          eventType: "document.upload_started",
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          metadata: {
+            documentId,
+            sizeBytes: streamed.sizeBytes,
+          },
+        });
+      });
+
+      // 4. Validação real do PDF (file-type + pdf-lib)
+      try {
+        await withTenantTransaction(db, actor.tenantId, async (tx) => {
+          await tx
+            .update(documents)
+            .set({ status: "validating" })
+            .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
+        });
+
+        await validatePdfTempFile(streamed.tempPath);
+      } catch (err) {
+        const reason =
+          err instanceof DocumentValidationError ? err.message : "PDF inválido ou rejeitado.";
+        await withTenantTransaction(db, actor.tenantId, async (tx) => {
+          await tx
+            .update(documents)
+            .set({ status: "rejected", failureReason: reason })
+            .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
+
+          await appendAuditEvent(tx, {
+            tenantId: actor.tenantId,
+            envelopeId,
+            eventType: "document.upload_rejected",
+            actorType: actor.actorType,
+            actorId: actor.actorId,
+            metadata: { documentId, reason },
+          });
+        });
+        throw err;
+      }
+
+      // 5. Envia para o storage privado (R2) via stream
+      try {
+        await withTenantTransaction(db, actor.tenantId, async (tx) => {
+          await tx
+            .update(documents)
+            .set({ status: "uploading" })
+            .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
+        });
+
+        const fileStream = fs.createReadStream(streamed.tempPath);
+        await storage.putObject({
+          objectKey,
+          body: fileStream,
+          contentType: "application/pdf",
+          contentLength: streamed.sizeBytes,
+          sha256Base64: streamed.sha256Base64,
+        });
+
+        // 6. Confirma existência e integridade real dos bytes armazenados no R2
+        const head = await storage.headObject(objectKey);
+        if (!head.exists) {
+          throw new Error("Objeto ausente no storage após upload.");
+        }
+
+        const storedStream = await storage.getObjectStream(objectKey);
+        const storedIntegrity = await computeStreamSha256Hex(storedStream);
+        if (
+          storedIntegrity.sha256Hex !== streamed.sha256Hex ||
+          storedIntegrity.sizeBytes !== streamed.sizeBytes
+        ) {
+          await storage.deleteObject(objectKey).catch(() => undefined);
+          throw new DocumentValidationError(
+            422,
+            "DOCUMENT_REJECTED",
+            "Integridade divergente após armazenamento no R2.",
+          );
+        }
+      } catch (err) {
+        const reason =
+          err instanceof DocumentValidationError
+            ? err.message
+            : "Falha ao persistir ou verificar objeto no storage.";
+        await withTenantTransaction(db, actor.tenantId, async (tx) => {
+          await tx
+            .update(documents)
+            .set({ status: "failed", failureReason: reason })
+            .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
+
+          await appendAuditEvent(tx, {
+            tenantId: actor.tenantId,
+            envelopeId,
+            eventType: "document.upload_failed",
+            actorType: actor.actorType,
+            actorId: actor.actorId,
+            metadata: { documentId, reason },
+          });
+        });
+        if (err instanceof DocumentValidationError) throw err;
+        throw new AuthDomainError(502, "INTERNAL_ERROR", "Falha ao armazenar documento.");
+      }
+
+      // 7. Marca como `available` apenas após confirmação de integridade (e garante unicidade de Idempotency-Key)
+      const outcome = await withTenantTransaction(db, actor.tenantId, async (tx) => {
+        if (input.idempotencyKey) {
+          const tentativePublic: PublicDocumentMetadata = {
+            id: documentId,
+            envelopeId,
+            originalFilename: safeFilename,
+            storageProvider: storage.providerName,
+            contentType: "application/pdf",
+            sizeBytes: streamed.sizeBytes,
+            sha256Hash: streamed.sha256Hex,
+            status: "available",
+            createdAt: new Date().toISOString(),
+            validatedAt: new Date().toISOString(),
+            deletedAt: null,
+          };
+
+          const { recorded } = await recordIdempotencyResult(tx, {
+            tenantId: actor.tenantId,
+            route: idempotencyRoute,
+            idempotencyKey: input.idempotencyKey,
+            requestHash,
+            responseStatus: 201,
+            responseBody: { document: tentativePublic },
+          });
+
+          if (!recorded) {
+            // Outro request concorrente já venceu a corrida de idempotência: descarta duplicata
+            await tx
+              .update(documents)
+              .set({ status: "failed", failureReason: "Duplicata descartada por Idempotency-Key concorrente." })
+              .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)));
+
+            const winner = await findIdempotencyReplay(tx, {
+              tenantId: actor.tenantId,
+              route: idempotencyRoute,
+              idempotencyKey: input.idempotencyKey,
+              requestHash,
+            });
+            return {
+              duplicateObjectKey: objectKey,
+              status: winner!.status,
+              document: winner!.body.document as PublicDocumentMetadata,
+            };
+          }
+        }
+
+        const [updated] = await tx
+          .update(documents)
+          .set({
+            status: "available",
+            validatedAt: new Date(),
+            failureReason: null,
+          })
+          .where(and(eq(documents.id, documentId), eq(documents.tenantId, actor.tenantId)))
+          .returning();
+
+        const publicDoc = toPublicDocument(updated!);
+
+        await appendAuditEvent(tx, {
+          tenantId: actor.tenantId,
+          envelopeId,
+          eventType: "document.upload_completed",
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          metadata: {
+            documentId,
+            sha256Hash: publicDoc.sha256Hash,
+            sizeBytes: publicDoc.sizeBytes,
+          },
+        });
+
+        return {
+          duplicateObjectKey: null as string | null,
+          status: 201,
+          document: publicDoc,
+        };
+      });
+
+      if (outcome.duplicateObjectKey) {
+        await storage.deleteObject(outcome.duplicateObjectKey).catch(() => undefined);
+      }
+
+      return { requestHash, status: outcome.status, document: outcome.document };
+    } finally {
+      await fsp.rm(streamed.tempPath, { force: true }).catch(() => undefined);
+    }
+  };
+
+  if (!input.idempotencyKey) {
+    const res = await executeUpload();
+    return { status: res.status, document: res.document };
   }
+
+  const inflightKey = `${actor.tenantId}:${idempotencyRoute}:${input.idempotencyKey}`;
+  const existingInflight = inflightIdempotency.get(inflightKey);
+  if (existingInflight) {
+    await fsp.rm(streamed.tempPath, { force: true }).catch(() => undefined);
+    const winner = await existingInflight;
+    if (winner.requestHash !== requestHash) {
+      throw new AuthDomainError(
+        409,
+        "IDEMPOTENCY_CONFLICT",
+        "Idempotency-Key já utilizada com payload diferente.",
+      );
+    }
+    return { status: winner.status, document: winner.document };
+  }
+
+  const promise = executeUpload().finally(() => {
+    inflightIdempotency.delete(inflightKey);
+  });
+  inflightIdempotency.set(inflightKey, promise);
+  const res = await promise;
+  return { status: res.status, document: res.document };
 }
 
 export async function listDocuments(
@@ -490,15 +577,23 @@ export async function reconcileTenantDocuments(
   });
 
   for (const doc of staleDocs) {
-    await storage.deleteObject(doc.objectKey).catch(() => undefined);
-    await withTenantTransaction(db, tenantId, async (tx) => {
-      await tx
+    const updatedId = await withTenantTransaction(db, tenantId, async (tx) => {
+      const [updated] = await tx
         .update(documents)
         .set({
           status: "failed",
           failureReason: "Upload expirado antes da conclusão; reconciliado.",
         })
-        .where(and(eq(documents.id, doc.id), eq(documents.tenantId, tenantId)));
+        .where(
+          and(
+            eq(documents.id, doc.id),
+            eq(documents.tenantId, tenantId),
+            inArray(documents.status, ["upload_pending", "uploading", "validating"]),
+          ),
+        )
+        .returning({ id: documents.id });
+
+      if (!updated) return null;
 
       await appendAuditEvent(tx, {
         tenantId,
@@ -508,8 +603,14 @@ export async function reconcileTenantDocuments(
         actorId: "reconciliation",
         metadata: { documentId: doc.id, action: "marked_failed_and_cleaned" },
       });
+
+      return updated.id;
     });
-    markedFailedIds.push(doc.id);
+
+    if (updatedId) {
+      await storage.deleteObject(doc.objectKey).catch(() => undefined);
+      markedFailedIds.push(updatedId);
+    }
   }
 
   // Verifica objetos no storage sem registro no banco

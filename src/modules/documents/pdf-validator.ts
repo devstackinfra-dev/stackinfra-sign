@@ -57,6 +57,7 @@ export async function streamToTempWithSha256(
   const hash = crypto.createHash("sha256");
   let sizeBytes = 0;
   let aborted = false;
+  let inputEnded = false;
 
   const cleanup = async () => {
     await fsp.rm(tempPath, { force: true }).catch(() => undefined);
@@ -102,8 +103,25 @@ export async function streamToTempWithSha256(
     });
 
     inputStream.on("end", () => {
+      inputEnded = true;
       if (aborted) return;
       writeStream.end();
+    });
+
+    inputStream.on("close", () => {
+      if (aborted || inputEnded || inputStream.readableEnded) return;
+      aborted = true;
+      clearTimeout(timer);
+      writeStream.destroy();
+      void cleanup().finally(() => {
+        reject(
+          new DocumentValidationError(
+            400,
+            "DOCUMENT_REJECTED",
+            "Upload interrompido antes da conclusão.",
+          ),
+        );
+      });
     });
 
     inputStream.on("error", (err) => {
