@@ -37,7 +37,7 @@ import {
   setStorageProviderForTests,
   type StorageProvider,
 } from "@/infrastructure/storage";
-import { reconcileTenantDocuments } from "@/modules/documents";
+import { reconcileTenantDocuments, uploadDocumentFromStream } from "@/modules/documents";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const testMigrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
@@ -830,6 +830,132 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
       );
       expect(replayAfterCommit.status).toBe(201);
       expect((await replayAfterCommit.json()).document.id).toBe(availDoc.id);
+    });
+
+    it("trata falha ambígua pós-COMMIT preservando objeto available e mantendo política conservadora quando verificação falha", async () => {
+      const org = await registerOrg("ambiguous-commit");
+      const pdfBytes = await createSamplePdfBuffer();
+
+      const [memberUser] = await appDb
+        .select()
+        .from(users)
+        .where(eq(users.emailNormalized, org.email));
+
+      const actor = {
+        tenantId: org.tenantId,
+        actorType: "user" as const,
+        actorId: memberUser!.id,
+        role: "owner",
+        userId: memberUser!.id,
+      };
+
+      // Cenário 1: COMMIT efetivado no PostgreSQL seguido de erro de confirmação/conexão
+      let afterPut1 = false;
+      let interceptedFinal1 = false;
+      const storage1: StorageProvider = {
+        providerName: fakeStorage.providerName,
+        putObject: async (input) => {
+          await fakeStorage.putObject(input);
+          afterPut1 = true;
+        },
+        headObject: (k) => fakeStorage.headObject(k),
+        getObjectStream: (k) => fakeStorage.getObjectStream(k),
+        getSignedDownloadUrl: (k, ttl, fn) => fakeStorage.getSignedDownloadUrl(k, ttl, fn),
+        deleteObject: (k) => fakeStorage.deleteObject(k),
+        listObjects: (p) => fakeStorage.listObjects(p),
+      };
+
+      const dbPostCommitDrop = new Proxy(appDb, {
+        get(target, prop, receiver) {
+          if (prop === "transaction") {
+            return async (...args: Parameters<Database["transaction"]>) => {
+              const res = await target.transaction(...args);
+              if (afterPut1 && !interceptedFinal1) {
+                interceptedFinal1 = true;
+                // COMMIT já foi efetivado no PostgreSQL; simula queda de conexão/confirmação
+                throw new Error("Simulated post-COMMIT connection drop");
+              }
+              return res;
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }) as Database;
+
+      const postCommitKey = `post-commit-${runId}`;
+      const objectsBefore1 = fakeStorage.objects.size;
+      const res1 = await uploadDocumentFromStream(dbPostCommitDrop, storage1, actor, {
+        filename: "post-commit.pdf",
+        stream: Readable.from([pdfBytes]),
+        idempotencyKey: postCommitKey,
+      });
+
+      expect(res1.status).toBe(201);
+      expect(res1.document.status).toBe("available");
+      expect(fakeStorage.objects.size).toBe(objectsBefore1 + 1);
+
+      const [persisted1] = await withTenantTransaction(appDb, org.tenantId, async (tx) =>
+        tx.select().from(documents).where(eq(documents.id, res1.document.id)),
+      );
+      expect(persisted1?.status).toBe("available");
+      expect(fakeStorage.objects.has(persisted1!.objectKey)).toBe(true);
+
+      // Replay subsequente com a mesma Idempotency-Key retorna o mesmo document.id sem duplicar objeto
+      const replayRes = await uploadDocumentFromStream(appDb, fakeStorage, actor, {
+        filename: "post-commit.pdf",
+        stream: Readable.from([pdfBytes]),
+        idempotencyKey: postCommitKey,
+      });
+      expect(replayRes.status).toBe(201);
+      expect(replayRes.document.id).toBe(res1.document.id);
+      expect(fakeStorage.objects.size).toBe(objectsBefore1 + 1);
+
+      // Cenário 2: Falha na transação final + PostgreSQL indisponível na consulta de verificação (persisted === null)
+      let afterPut2 = false;
+      let uploadedKey2: string | null = null;
+      let postPutTxAttempt = 0;
+      const storage2: StorageProvider = {
+        providerName: fakeStorage.providerName,
+        putObject: async (input) => {
+          uploadedKey2 = input.objectKey;
+          await fakeStorage.putObject(input);
+          afterPut2 = true;
+        },
+        headObject: (k) => fakeStorage.headObject(k),
+        getObjectStream: (k) => fakeStorage.getObjectStream(k),
+        getSignedDownloadUrl: (k, ttl, fn) => fakeStorage.getSignedDownloadUrl(k, ttl, fn),
+        deleteObject: (k) => fakeStorage.deleteObject(k),
+        listObjects: (p) => fakeStorage.listObjects(p),
+      };
+
+      const dbUnavailableVerify = new Proxy(appDb, {
+        get(target, prop, receiver) {
+          if (prop === "transaction") {
+            return async (...args: Parameters<Database["transaction"]>) => {
+              if (afterPut2) {
+                postPutTxAttempt += 1;
+                if (postPutTxAttempt === 1) {
+                  throw new Error("Simulated DB COMMIT failure");
+                }
+                throw new Error("Simulated DB unavailable during verification");
+              }
+              return target.transaction(...args);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }) as Database;
+
+      await expect(
+        uploadDocumentFromStream(dbUnavailableVerify, storage2, actor, {
+          filename: "uncertain-db.pdf",
+          stream: Readable.from([pdfBytes]),
+        }),
+      ).rejects.toThrow("Simulated DB COMMIT failure");
+
+      // Política conservadora: objeto NÃO é apagado do storage quando a verificação falha
+      expect(uploadedKey2).toBeTruthy();
+      expect(fakeStorage.objects.has(uploadedKey2!)).toBe(true);
     });
   },
 );
