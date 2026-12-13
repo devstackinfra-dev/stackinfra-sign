@@ -54,8 +54,8 @@ Restrição única em `(tenant_id, user_id)` e índice `(tenant_id, status)`.
 Índices em `(tenant_id, envelope_id)`, `(tenant_id, status)` e `UNIQUE (object_key)`. Possui `ENABLE` + `FORCE ROW LEVEL SECURITY` e permissão apenas `SELECT, INSERT, UPDATE` para `stacksign_app` (exclusão lógica via `deleted_at` e `status = 'deleted'`).
 
 ### `idempotency_keys` (migração `0007_documents_storage.sql`)
-`id`, `tenant_id`, `scope`, `key_hash` (SHA-256), `request_fingerprint`, `status` (`processing | completed | failed` — `CHECK`), `response_status`, `response_body` (`jsonb`), `resource_id`, `created_at`, `expires_at`.  
-Constraint única `(tenant_id, scope, key_hash)` e índice em `(expires_at)`. Possui `ENABLE` + `FORCE ROW LEVEL SECURITY` e permissão `SELECT, INSERT, UPDATE, DELETE` para `stacksign_app`.
+`id`, `tenant_id`, `route`, `idempotency_key`, `request_hash`, `response_status`, `response_body_json` (`jsonb`), `created_at`.  
+Índice único `(tenant_id, route, idempotency_key)`. Possui `ENABLE` + `FORCE ROW LEVEL SECURITY` e permissão apenas `SELECT, INSERT` para `stacksign_app`.
 
 ### `audit_events` (append-only)
 `id`, `tenant_id`, `envelope_id` (nullable até criação de `envelopes`), `signer_id`, `event_type`, `occurred_at`, `actor_type`, `actor_id`, `metadata_json`, `previous_event_hash`, `event_hash`.  
