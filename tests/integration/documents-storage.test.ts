@@ -522,14 +522,14 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
           buildMultipartRequest(`${origin}/api/v1/documents`, "race.pdf", pdfBytes, {
             origin,
             cookie: org.cookie,
-            idempotencyKey: concurrentKey,
+            "idempotency-key": concurrentKey,
           }),
         ),
         uploadDocumentRoute(
           buildMultipartRequest(`${origin}/api/v1/documents`, "race.pdf", pdfBytes, {
             origin,
             cookie: org.cookie,
-            idempotencyKey: concurrentKey,
+            "idempotency-key": concurrentKey,
           }),
         ),
       ]);
@@ -547,26 +547,32 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
           buildMultipartRequest(`${origin}/api/v1/documents`, "a.pdf", pdfBytes, {
             origin,
             cookie: org.cookie,
-            idempotencyKey: diffKey,
+            "idempotency-key": diffKey,
           }),
         ),
         uploadDocumentRoute(
           buildMultipartRequest(`${origin}/api/v1/documents`, "b.pdf", pdfBytes, {
             origin,
             cookie: org.cookie,
-            idempotencyKey: diffKey,
+            "idempotency-key": diffKey,
           }),
         ),
       ]);
       const statuses = [diff1.status, diff2.status].sort((a, b) => a - b);
       expect(statuses).toEqual([201, 409]);
 
-      // 3. envelopeId inválido deve retornar 400 VALIDATION_ERROR (nunca 500)
+      // 3. envelopeId inválido (via application/pdf) deve retornar 400 VALIDATION_ERROR (nunca 500)
       const invalidEnvRes = await uploadDocumentRoute(
-        buildMultipartRequest(`${origin}/api/v1/documents`, "invalid-env.pdf", pdfBytes, {
-          origin,
-          cookie: org.cookie,
-          envelopeId: "not-a-uuid",
+        new Request(`${origin}/api/v1/documents`, {
+          method: "POST",
+          headers: {
+            origin,
+            cookie: org.cookie,
+            "content-type": "application/pdf",
+            "x-document-filename": "invalid-env.pdf",
+            "x-envelope-id": "not-a-uuid",
+          },
+          body: new Uint8Array(pdfBytes),
         }),
       );
       expect(invalidEnvRes.status).toBe(400);
