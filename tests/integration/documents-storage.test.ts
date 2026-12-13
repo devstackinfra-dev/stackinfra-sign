@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { POST as createApiKeyRoute } from "@/app/api/v1/api-keys/route";
 import { POST as registerRoute } from "@/app/api/v1/auth/register/route";
 import { GET as downloadDocumentRoute } from "@/app/api/v1/documents/[id]/download/route";
+import { POST as reconcileDocumentsRoute } from "@/app/api/v1/documents/reconcile/route";
 import { POST as retryDocumentRoute } from "@/app/api/v1/documents/[id]/retry/route";
 import {
   DELETE as deleteDocumentRoute,
@@ -46,8 +47,19 @@ class FakePrivateR2Storage implements StorageProvider {
   readonly objects = new Map<string, Buffer>();
   failNextPut = false;
   corruptNextRead = false;
+  failNextDelete = false;
+  putDelayMs = 0;
+  onPutStart: ((objectKey: string) => Promise<void>) | null = null;
 
   async putObject(input: PutObjectInput): Promise<void> {
+    if (this.putDelayMs > 0) {
+      await new Promise((r) => setTimeout(r, this.putDelayMs));
+    }
+    if (this.onPutStart) {
+      const hook = this.onPutStart;
+      this.onPutStart = null;
+      await hook(input.objectKey);
+    }
     if (this.failNextPut) {
       this.failNextPut = false;
       throw new Error("Simulated R2 outage");
@@ -87,6 +99,10 @@ class FakePrivateR2Storage implements StorageProvider {
   }
 
   async deleteObject(objectKey: string): Promise<void> {
+    if (this.failNextDelete) {
+      this.failNextDelete = false;
+      throw new Error("Simulated R2 delete error");
+    }
     this.objects.delete(objectKey);
   }
 
@@ -576,6 +592,168 @@ describe.skipIf(!testDatabaseUrl || !testMigrationUrl)(
         }),
       );
       expect(invalidEnvRes.status).toBe(400);
+    });
+
+    it("protege contra exclusão/reconciliação concorrente, timeout R2, retry com chave reutilizada e acesso cruzado em DELETE/retry", async () => {
+      const orgA = await registerOrg("conc-a");
+      const orgB = await registerOrg("conc-b");
+      const pdfBytes = await createSamplePdfBuffer();
+
+      // 1. Upload normal com Idempotency-Key + retry usando a MESMA Idempotency-Key
+      const sharedIdemKey = `shared-idem-${runId}`;
+      const normalUpload = await uploadDocumentRoute(
+        buildMultipartRequest(`${origin}/api/v1/documents`, "normal.pdf", pdfBytes, {
+          origin,
+          cookie: orgA.cookie,
+          "idempotency-key": sharedIdemKey,
+        }),
+      );
+      expect(normalUpload.status).toBe(201);
+      const normalDocId = (await normalUpload.json()).document.id as string;
+
+      // Acesso cruzado de orgB em DELETE e retry do documento de orgA -> 404
+      expect(
+        (
+          await deleteDocumentRoute(
+            new Request(`${origin}/api/v1/documents/${normalDocId}`, {
+              method: "DELETE",
+              headers: { origin, cookie: orgB.cookie },
+            }),
+            { params: Promise.resolve({ id: normalDocId }) },
+          )
+        ).status,
+      ).toBe(404);
+
+      expect(
+        (
+          await retryDocumentRoute(
+            buildMultipartRequest(`${origin}/api/v1/documents/${normalDocId}/retry`, "x.pdf", pdfBytes, {
+              origin,
+              cookie: orgB.cookie,
+            }),
+            { params: Promise.resolve({ id: normalDocId }) },
+          )
+        ).status,
+      ).toBe(404);
+
+      // Cria documento failed para testar retry com a mesma sharedIdemKey
+      fakeStorage.failNextPut = true;
+      const failRes = await uploadDocumentRoute(
+        buildMultipartRequest(`${origin}/api/v1/documents`, "to-retry.pdf", pdfBytes, {
+          origin,
+          cookie: orgA.cookie,
+        }),
+      );
+      expect(failRes.status).toBe(502);
+      const [failedDoc] = await withTenantTransaction(appDb, orgA.tenantId, async (tx) =>
+        tx.select().from(documents).where(eq(documents.originalFilename, "to-retry.pdf")),
+      );
+      expect(failedDoc).toBeTruthy();
+
+      const retrySameKey = await retryDocumentRoute(
+        buildMultipartRequest(`${origin}/api/v1/documents/${failedDoc!.id}/retry`, "retried.pdf", pdfBytes, {
+          origin,
+          cookie: orgA.cookie,
+          "idempotency-key": sharedIdemKey,
+        }),
+        { params: Promise.resolve({ id: failedDoc!.id }) },
+      );
+      expect(retrySameKey.status).toBe(201);
+      const retriedBody = await retrySameKey.json();
+      expect(retriedBody.document.id).not.toBe(normalDocId);
+
+      // 2. Exclusão concorrente durante upload (putObject em andamento) -> upload aborta com 409 e não vira available
+      fakeStorage.onPutStart = async (objectKey) => {
+        const [inFlightDoc] = await withTenantTransaction(appDb, orgA.tenantId, async (tx) =>
+          tx.select().from(documents).where(eq(documents.objectKey, objectKey)),
+        );
+        expect(inFlightDoc?.status).toBe("uploading");
+
+        // Reconciliação concorrente NÃO deve marcar upload ativo (createdAt recente) como failed
+        const activeReconcile = await reconcileDocumentsRoute(
+          new Request(`${origin}/api/v1/documents/reconcile`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin, cookie: orgA.cookie },
+            body: JSON.stringify({ staleThresholdMinutes: 15 }),
+          }),
+        );
+        expect(activeReconcile.status).toBe(200);
+        const recJson = await activeReconcile.json();
+        expect(recJson.reconciliation.markedFailedIds).not.toContain(inFlightDoc!.id);
+
+        // DELETE concorrente marca o documento como deleted durante o upload
+        const delRes = await deleteDocumentRoute(
+          new Request(`${origin}/api/v1/documents/${inFlightDoc!.id}`, {
+            method: "DELETE",
+            headers: { origin, cookie: orgA.cookie },
+          }),
+          { params: Promise.resolve({ id: inFlightDoc!.id }) },
+        );
+        expect(delRes.status).toBe(200);
+      };
+
+      const raceDeleteUpload = await uploadDocumentRoute(
+        buildMultipartRequest(`${origin}/api/v1/documents`, "race-delete.pdf", pdfBytes, {
+          origin,
+          cookie: orgA.cookie,
+        }),
+      );
+      expect(raceDeleteUpload.status).toBe(409);
+
+      const [deletedRaceDoc] = await withTenantTransaction(appDb, orgA.tenantId, async (tx) =>
+        tx.select().from(documents).where(eq(documents.originalFilename, "race-delete.pdf")),
+      );
+      expect(deletedRaceDoc?.status).toBe("deleted");
+      expect(fakeStorage.objects.has(deletedRaceDoc!.objectKey)).toBe(false);
+
+      // 3. Timeout do storage -> 502 e documento marcado como failed (nunca preso em uploading)
+      const prevStorageTimeout = process.env.DOCUMENT_STORAGE_TIMEOUT_MS;
+      process.env.DOCUMENT_STORAGE_TIMEOUT_MS = "500";
+      fakeStorage.putDelayMs = 700;
+      try {
+        const timeoutRes = await uploadDocumentRoute(
+          buildMultipartRequest(`${origin}/api/v1/documents`, "timeout-r2.pdf", pdfBytes, {
+            origin,
+            cookie: orgA.cookie,
+          }),
+        );
+        expect(timeoutRes.status).toBe(502);
+        const [timedOutDoc] = await withTenantTransaction(appDb, orgA.tenantId, async (tx) =>
+          tx.select().from(documents).where(eq(documents.originalFilename, "timeout-r2.pdf")),
+        );
+        expect(timedOutDoc?.status).toBe("failed");
+      } finally {
+        fakeStorage.putDelayMs = 0;
+        if (prevStorageTimeout === undefined) {
+          delete process.env.DOCUMENT_STORAGE_TIMEOUT_MS;
+        } else {
+          process.env.DOCUMENT_STORAGE_TIMEOUT_MS = prevStorageTimeout;
+        }
+      }
+
+      // 4. Reconciliação sem auth -> 401; com falha no deleteObject -> contabiliza storageDeleteFailures
+      expect(
+        (
+          await reconcileDocumentsRoute(
+            new Request(`${origin}/api/v1/documents/reconcile`, {
+              method: "POST",
+              headers: { origin },
+            }),
+          )
+        ).status,
+      ).toBe(401);
+
+      fakeStorage.objects.set(`tenants/${orgA.tenantId}/original/orphan-err-${runId}.pdf`, Buffer.from("X"));
+      fakeStorage.failNextDelete = true;
+      const recWithDeleteErr = await reconcileDocumentsRoute(
+        new Request(`${origin}/api/v1/documents/reconcile`, {
+          method: "POST",
+          headers: { origin, cookie: orgA.cookie },
+        }),
+      );
+      expect(recWithDeleteErr.status).toBe(200);
+      const recErrJson = await recWithDeleteErr.json();
+      expect(recErrJson.reconciliation.storageDeleteFailures).toBeGreaterThanOrEqual(1);
     });
   },
 );

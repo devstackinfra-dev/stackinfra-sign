@@ -67,6 +67,7 @@ export async function POST(
         filename: extracted.filename,
         stream: extracted.stream,
         idempotencyKey,
+        finalizeMultipart: extracted.finalize,
       },
     );
 

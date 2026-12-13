@@ -8,10 +8,11 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { parseR2Env, type R2Env } from "@/shared/validation/env";
+import { parseDocumentPolicyEnv, parseR2Env, type R2Env } from "@/shared/validation/env";
 import type {
   HeadObjectResult,
   ListedStorageObject,
+  ListedStoragePage,
   PutObjectInput,
   StorageProvider,
 } from "./storage-provider";
@@ -25,9 +26,11 @@ export class R2StorageProvider implements StorageProvider {
   readonly providerName = "cloudflare_r2";
   private readonly client: S3Client;
   private readonly bucket: string;
+  private readonly timeoutMs: number;
 
-  constructor(env: R2Env) {
+  constructor(env: R2Env, timeoutMs = parseDocumentPolicyEnv().DOCUMENT_STORAGE_TIMEOUT_MS) {
     this.bucket = env.R2_BUCKET_NAME;
+    this.timeoutMs = timeoutMs;
     this.client = new S3Client({
       region: env.R2_REGION,
       endpoint: env.R2_ENDPOINT,
@@ -49,6 +52,7 @@ export class R2StorageProvider implements StorageProvider {
         ContentLength: input.contentLength,
         ...(input.sha256Base64 ? { ChecksumSHA256: input.sha256Base64 } : {}),
       }),
+      { abortSignal: AbortSignal.timeout(this.timeoutMs) },
     );
   }
 
@@ -59,6 +63,7 @@ export class R2StorageProvider implements StorageProvider {
           Bucket: this.bucket,
           Key: objectKey,
         }),
+        { abortSignal: AbortSignal.timeout(this.timeoutMs) },
       );
       return {
         exists: true,
@@ -80,6 +85,7 @@ export class R2StorageProvider implements StorageProvider {
         Bucket: this.bucket,
         Key: objectKey,
       }),
+      { abortSignal: AbortSignal.timeout(this.timeoutMs) },
     );
 
     if (!res.Body) {
@@ -115,7 +121,38 @@ export class R2StorageProvider implements StorageProvider {
         Bucket: this.bucket,
         Key: objectKey,
       }),
+      { abortSignal: AbortSignal.timeout(this.timeoutMs) },
     );
+  }
+
+  async listObjectsPage(
+    prefix: string,
+    continuationToken?: string,
+    maxKeys = 200,
+  ): Promise<ListedStoragePage> {
+    const res = await this.client.send(
+      new ListObjectsV2Command({
+        Bucket: this.bucket,
+        Prefix: prefix,
+        ContinuationToken: continuationToken,
+        MaxKeys: maxKeys,
+      }),
+      { abortSignal: AbortSignal.timeout(this.timeoutMs) },
+    );
+    const objects: ListedStorageObject[] = [];
+    for (const obj of res.Contents ?? []) {
+      if (obj.Key) {
+        objects.push({
+          objectKey: obj.Key,
+          sizeBytes: obj.Size ?? 0,
+          lastModified: obj.LastModified,
+        });
+      }
+    }
+    return {
+      objects,
+      nextContinuationToken: res.IsTruncated ? res.NextContinuationToken : undefined,
+    };
   }
 
   async listObjects(prefix: string): Promise<ListedStorageObject[]> {
@@ -123,23 +160,9 @@ export class R2StorageProvider implements StorageProvider {
     let continuationToken: string | undefined;
 
     do {
-      const res = await this.client.send(
-        new ListObjectsV2Command({
-          Bucket: this.bucket,
-          Prefix: prefix,
-          ContinuationToken: continuationToken,
-        }),
-      );
-      for (const obj of res.Contents ?? []) {
-        if (obj.Key) {
-          items.push({
-            objectKey: obj.Key,
-            sizeBytes: obj.Size ?? 0,
-            lastModified: obj.LastModified,
-          });
-        }
-      }
-      continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+      const page = await this.listObjectsPage(prefix, continuationToken, 200);
+      items.push(...page.objects);
+      continuationToken = page.nextContinuationToken;
     } while (continuationToken);
 
     return items;

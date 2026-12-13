@@ -80,6 +80,7 @@ export async function POST(request: Request) {
         stream: extracted.stream,
         envelopeId: extracted.envelopeId,
         idempotencyKey,
+        finalizeMultipart: extracted.finalize,
       },
     );
 

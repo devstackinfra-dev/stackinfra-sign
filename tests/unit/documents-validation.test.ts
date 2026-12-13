@@ -9,6 +9,8 @@ import {
   streamToTempWithSha256,
   validatePdfTempFile,
 } from "@/modules/documents";
+import { cleanupStaleTempFiles } from "@/modules/documents/pdf-validator";
+import { extractPdfUploadStream } from "@/shared/http/multipart-pdf";
 import { parseDocumentPolicyEnv, parseR2Env } from "@/shared/validation/env";
 
 async function createValidPdfBytes(): Promise<Uint8Array> {
@@ -101,5 +103,60 @@ describe("Documents PDF validation & streaming", () => {
       f.startsWith("stacksign-upload-"),
     );
     expect(afterFiles.length).toBeLessThanOrEqual(beforeFiles.length);
+  });
+
+  it("rejects multipart with multiple files and excessive fields", async () => {
+    const boundary = "----MultiBoundary123";
+    const twoFilesBody = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\n` +
+        `\r\n--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="b.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\n` +
+        `\r\n--${boundary}--\r\n`,
+    );
+    const reqTwoFiles = new Request("http://localhost:3000/api/v1/documents", {
+      method: "POST",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      body: twoFilesBody,
+    });
+    const extracted = await extractPdfUploadStream(reqTwoFiles, 1024 * 1024);
+    await expect(
+      (async () => {
+        for await (const chunk of extracted.stream) {
+          expect(chunk).toBeDefined();
+        }
+        await extracted.finalize?.();
+      })(),
+    ).rejects.toThrow(/um arquivo/i);
+
+    let manyFields = "";
+    for (let i = 0; i < 7; i++) {
+      manyFields += `--${boundary}\r\nContent-Disposition: form-data; name="f${i}"\r\n\r\nval${i}\r\n`;
+    }
+    manyFields += `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7\n\r\n--${boundary}--\r\n`;
+
+    const reqManyFields = new Request("http://localhost:3000/api/v1/documents", {
+      method: "POST",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      body: Buffer.from(manyFields),
+    });
+    await expect(extractPdfUploadStream(reqManyFields, 1024 * 1024)).rejects.toThrow(/campos/i);
+  });
+
+  it("cleans up stale temp files older than maxAgeMs while keeping fresh ones", async () => {
+    const staleFile = path.join(os.tmpdir(), `stacksign-upload-stale-${Date.now()}.bin`);
+    const freshFile = path.join(os.tmpdir(), `stacksign-upload-fresh-${Date.now()}.bin`);
+    await fsp.writeFile(staleFile, "old");
+    await fsp.writeFile(freshFile, "new");
+    const oldTime = new Date(Date.now() - 120_000);
+    await fsp.utimes(staleFile, oldTime, oldTime);
+
+    try {
+      const removed = await cleanupStaleTempFiles(60_000);
+      expect(removed).toBeGreaterThanOrEqual(1);
+      await expect(fsp.stat(staleFile)).rejects.toThrow();
+      await expect(fsp.stat(freshFile)).resolves.toBeTruthy();
+    } finally {
+      await fsp.rm(staleFile, { force: true });
+      await fsp.rm(freshFile, { force: true });
+    }
   });
 });

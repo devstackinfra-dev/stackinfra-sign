@@ -40,8 +40,13 @@
 | GET | `/documents` | Listar documentos do tenant (sessão ou API Key `documents:read`) |
 | GET | `/documents/{id}` | Consultar metadados do documento |
 | GET | `/documents/{id}/download` | Autorizar download e emitir URL pré-assinada GET temporária (`available`) |
-| DELETE | `/documents/{id}` | Exclusão lógica e limpeza no storage privado |
-| POST | `/documents/{id}/retry` | Recuperar/re-enviar documento elegível (`failed`) |
+| DELETE | `/documents/{id}` | Exclusão **lógica** (`status = 'deleted'`, `deleted_at` preenchido; não remove objeto do R2 imediatamente) |
+| POST | `/documents/{id}/retry` | Recuperar/re-enviar documento elegível (`failed`) com escopo de `Idempotency-Key` próprio |
+| POST | `/documents/reconcile` | Reconciliação periódica autenticada (sessão `owner`/`admin` ou API Key `documents:write`) de uploads expirados, objetos órfãos e temporários antigos |
+
+> **Nota sobre `envelopeId` e `DELETE`:** enquanto o módulo `envelopes` não for implementado na Fase 1, `envelopeId` é armazenado apenas como UUID opcional sem validação referencial em `envelopes`. A operação `DELETE /documents/{id}` realiza **exclusão lógica** no PostgreSQL, preservando trilha de auditoria e sem exclusão física imediata no Cloudflare R2.
+>
+> **Execução periódica da reconciliação no Coolify:** configurar uma Scheduled Task (Cron) no Coolify executando `curl -fsS -X POST https://sign.stackinfra.com.br/api/v1/documents/reconcile -H "Authorization: Bearer $STACKSIGN_RECONCILE_API_KEY"`.
 
 ## 2.1 Endpoints MVP Previstos (Fase 1+)
 

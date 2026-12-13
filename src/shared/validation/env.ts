@@ -51,6 +51,10 @@ export const documentPolicyEnvSchema = z.object({
     .default(20_971_520), // 20 MiB
   DOCUMENT_UPLOAD_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(120_000),
   DOCUMENT_DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(10).max(900).default(120),
+  DOCUMENT_STORAGE_TIMEOUT_MS: z.coerce.number().int().min(500).max(120_000).default(30_000),
+  DOCUMENT_PDF_VALIDATION_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+  DOCUMENT_PDF_VALIDATION_TIMEOUT_MS: z.coerce.number().int().min(500).max(60_000).default(15_000),
+  DOCUMENT_TEMP_TTL_MINUTES: z.coerce.number().int().min(1).max(1440).default(60),
 });
 
 export type DocumentPolicyEnv = z.infer<typeof documentPolicyEnvSchema>;
@@ -62,5 +66,9 @@ export function parseDocumentPolicyEnv(
     DOCUMENT_MAX_SIZE_BYTES: source.DOCUMENT_MAX_SIZE_BYTES,
     DOCUMENT_UPLOAD_TIMEOUT_MS: source.DOCUMENT_UPLOAD_TIMEOUT_MS,
     DOCUMENT_DOWNLOAD_URL_TTL_SECONDS: source.DOCUMENT_DOWNLOAD_URL_TTL_SECONDS,
+    DOCUMENT_STORAGE_TIMEOUT_MS: source.DOCUMENT_STORAGE_TIMEOUT_MS,
+    DOCUMENT_PDF_VALIDATION_MAX_CONCURRENCY: source.DOCUMENT_PDF_VALIDATION_MAX_CONCURRENCY,
+    DOCUMENT_PDF_VALIDATION_TIMEOUT_MS: source.DOCUMENT_PDF_VALIDATION_TIMEOUT_MS,
+    DOCUMENT_TEMP_TTL_MINUTES: source.DOCUMENT_TEMP_TTL_MINUTES,
   });
 }

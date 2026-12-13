@@ -7,6 +7,7 @@ export interface ExtractedPdfStream {
   filename: string;
   envelopeId: string | null;
   stream: Readable;
+  finalize?: () => Promise<void>;
 }
 
 /**
@@ -43,28 +44,110 @@ export async function extractPdfUploadStream(
     let settled = false;
     let envelopeId: string | null = null;
     let activeFileStream: Readable | null = null;
+    let postResolveError: Error | null = null;
+    let busboyFinished = false;
+    const finishWaiters: Array<(err: Error | null) => void> = [];
+
+    const resolveFinishWaiters = (err: Error | null) => {
+      busboyFinished = true;
+      while (finishWaiters.length > 0) {
+        const w = finishWaiters.shift();
+        w?.(err);
+      }
+    };
+
+    const finalize = () => {
+      if (postResolveError) return Promise.reject(postResolveError);
+      if (busboyFinished) return Promise.resolve();
+      return new Promise<void>((res, rej) => {
+        finishWaiters.push((err) => (err ? rej(err) : res()));
+      });
+    };
 
     const busboy = Busboy({
       headers: { "content-type": contentType },
       limits: {
         files: 1,
+        fields: 5,
+        fieldSize: 4096,
+        parts: 6,
         fileSize: maxSizeBytes + 1, // +1 para o streamToTempWithSha256 capturar e rejeitar com 413
       },
     });
 
-    busboy.on("field", (name, val) => {
+    const abortMultipart = (err: DocumentValidationError) => {
+      postResolveError = err;
+      nodeBody.unpipe(busboy);
+      nodeBody.destroy();
+      busboy.destroy();
+      resolveFinishWaiters(err);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      } else {
+        activeFileStream?.destroy(err);
+      }
+    };
+
+    busboy.on("field", (name, val, info) => {
+      if (info.valueTruncated) {
+        abortMultipart(
+          new DocumentValidationError(400, "VALIDATION_ERROR", "Campo multipart excede o limite de tamanho."),
+        );
+        return;
+      }
       if (name === "envelopeId" && val) {
         envelopeId = val.trim();
       }
     });
 
+    busboy.on("filesLimit", () => {
+      abortMultipart(
+        new DocumentValidationError(
+          400,
+          "VALIDATION_ERROR",
+          "Apenas um arquivo por requisição é permitido.",
+        ),
+      );
+    });
+
+    busboy.on("fieldsLimit", () => {
+      abortMultipart(
+        new DocumentValidationError(
+          400,
+          "VALIDATION_ERROR",
+          "Número máximo de campos multipart excedido.",
+        ),
+      );
+    });
+
+    busboy.on("partsLimit", () => {
+      abortMultipart(
+        new DocumentValidationError(
+          400,
+          "VALIDATION_ERROR",
+          "Número máximo de partes multipart excedido.",
+        ),
+      );
+    });
+
     busboy.on("file", (fieldname, fileStream, info) => {
       if (settled) {
         fileStream.resume();
+        abortMultipart(
+          new DocumentValidationError(
+            400,
+            "VALIDATION_ERROR",
+            "Apenas um arquivo por requisição é permitido.",
+          ),
+        );
         return;
       }
       if (fieldname !== "file") {
         fileStream.resume();
+        abortMultipart(
+          new DocumentValidationError(400, "VALIDATION_ERROR", "Campo de arquivo inválido; use 'file'."),
+        );
         return;
       }
       settled = true;
@@ -73,19 +156,28 @@ export async function extractPdfUploadStream(
         filename: info.filename || "document.pdf",
         envelopeId,
         stream: fileStream,
+        finalize,
       });
     });
 
     busboy.on("error", (err) => {
+      const domainErr = new DocumentValidationError(
+        400,
+        "VALIDATION_ERROR",
+        `Multipart inválido: ${String(err)}`,
+      );
+      postResolveError = domainErr;
+      resolveFinishWaiters(domainErr);
       if (!settled) {
         settled = true;
-        reject(new DocumentValidationError(400, "VALIDATION_ERROR", `Multipart inválido: ${String(err)}`));
+        reject(domainErr);
       } else {
-        activeFileStream?.destroy(err instanceof Error ? err : new Error(String(err)));
+        activeFileStream?.destroy(domainErr);
       }
     });
 
     busboy.on("finish", () => {
+      resolveFinishWaiters(postResolveError);
       if (!settled) {
         settled = true;
         reject(new DocumentValidationError(400, "DOCUMENT_REJECTED", "Campo 'file' ausente."));

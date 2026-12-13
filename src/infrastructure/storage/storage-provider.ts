@@ -20,6 +20,11 @@ export interface ListedStorageObject {
   lastModified?: Date;
 }
 
+export interface ListedStoragePage {
+  objects: ListedStorageObject[];
+  nextContinuationToken?: string;
+}
+
 /**
  * Interface de armazenamento desacoplada do SDK do provedor (Cloudflare R2 / S3).
  * Nenhum módulo de domínio deve importar `@aws-sdk/*` diretamente.
@@ -36,4 +41,9 @@ export interface StorageProvider {
   ): Promise<string>;
   deleteObject(objectKey: string): Promise<void>;
   listObjects(prefix: string): Promise<ListedStorageObject[]>;
+  listObjectsPage?(
+    prefix: string,
+    continuationToken?: string,
+    maxKeys?: number,
+  ): Promise<ListedStoragePage>;
 }

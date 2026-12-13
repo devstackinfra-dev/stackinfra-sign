@@ -161,9 +161,82 @@ export async function streamToTempWithSha256(
 }
 
 /**
- * Validação real do arquivo PDF: magic bytes via `file-type` e estrutura via `pdf-lib`.
+ * Semáforo simples para limitar a concorrência de `validatePdfTempFile` e evitar
+ * picos simultâneos de memória (ex.: maxConcurrency * DOCUMENT_MAX_SIZE_BYTES).
  */
-export async function validatePdfTempFile(tempPath: string): Promise<{ pageCount: number }> {
+let activePdfValidations = 0;
+const pdfValidationQueue: Array<() => void> = [];
+
+async function withPdfValidationSlot<T>(
+  maxConcurrency: number,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (activePdfValidations >= maxConcurrency) {
+    await new Promise<void>((resolve) => {
+      pdfValidationQueue.push(resolve);
+    });
+  }
+  activePdfValidations += 1;
+  try {
+    return await fn();
+  } finally {
+    activePdfValidations -= 1;
+    const next = pdfValidationQueue.shift();
+    if (next) next();
+  }
+}
+
+/**
+ * Remove arquivos temporários órfãos (`stacksign-upload-*.bin`) mais antigos que `maxAgeMs`
+ * (ex.: após reinicialização abrupta do processo).
+ */
+export async function cleanupStaleTempFiles(maxAgeMs: number): Promise<number> {
+  const tmpDir = os.tmpdir();
+  const entries = await fsp.readdir(tmpDir).catch(() => [] as string[]);
+  const cutoff = Date.now() - maxAgeMs;
+  let removed = 0;
+
+  for (const name of entries) {
+    if (!name.startsWith("stacksign-upload-") || !name.endsWith(".bin")) continue;
+    const fullPath = path.join(tmpDir, name);
+    try {
+      const stat = await fsp.stat(fullPath);
+      if (stat.isFile() && stat.mtimeMs < cutoff) {
+        await fsp.rm(fullPath, { force: true });
+        removed += 1;
+      }
+    } catch {
+      // Ignora arquivo já removido concorrentemente
+    }
+  }
+  return removed;
+}
+
+/**
+ * Validação real do arquivo PDF: magic bytes via `file-type`, controle de concorrência/memória
+ * e inspeção estrutural via `pdf-lib` com timeout.
+ */
+export async function validatePdfTempFile(
+  tempPath: string,
+  options: {
+    maxBytes?: number;
+    maxConcurrency?: number;
+    timeoutMs?: number;
+  } = {},
+): Promise<{ pageCount: number }> {
+  const maxBytes = options.maxBytes ?? 20_971_520;
+  const maxConcurrency = options.maxConcurrency ?? 2;
+  const timeoutMs = options.timeoutMs ?? 15_000;
+
+  const stat = await fsp.stat(tempPath);
+  if (stat.size > maxBytes) {
+    throw new DocumentValidationError(
+      413,
+      "DOCUMENT_REJECTED",
+      `Arquivo excede o limite máximo de ${maxBytes} bytes.`,
+    );
+  }
+
   const detected = await fileTypeFromFile(tempPath);
   if (!detected || detected.mime !== "application/pdf") {
     throw new DocumentValidationError(
@@ -173,29 +246,47 @@ export async function validatePdfTempFile(tempPath: string): Promise<{ pageCount
     );
   }
 
-  const bytes = await fsp.readFile(tempPath);
-  try {
-    const pdf = await PDFDocument.load(bytes, {
-      ignoreEncryption: false,
-      throwOnInvalidObject: true,
-    });
-    const pageCount = pdf.getPageCount();
-    if (pageCount < 1) {
+  return withPdfValidationSlot(maxConcurrency, async () => {
+    const bytes = await fsp.readFile(tempPath);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const pdf = await Promise.race([
+        PDFDocument.load(bytes, {
+          ignoreEncryption: false,
+          throwOnInvalidObject: true,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new DocumentValidationError(
+                408,
+                "DOCUMENT_REJECTED",
+                "Tempo limite excedido durante validação estrutural do PDF.",
+              ),
+            );
+          }, timeoutMs);
+        }),
+      ]);
+      const pageCount = pdf.getPageCount();
+      if (pageCount < 1) {
+        throw new DocumentValidationError(
+          400,
+          "DOCUMENT_REJECTED",
+          "PDF sem páginas válidas.",
+        );
+      }
+      return { pageCount };
+    } catch (err) {
+      if (err instanceof DocumentValidationError) throw err;
       throw new DocumentValidationError(
         400,
         "DOCUMENT_REJECTED",
-        "PDF sem páginas válidas.",
+        "Estrutura do PDF inválida, corrompida ou protegida por senha.",
       );
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return { pageCount };
-  } catch (err) {
-    if (err instanceof DocumentValidationError) throw err;
-    throw new DocumentValidationError(
-      400,
-      "DOCUMENT_REJECTED",
-      "Estrutura do PDF inválida, corrompida ou protegida por senha.",
-    );
-  }
+  });
 }
 
 export async function computeStreamSha256Hex(stream: Readable): Promise<{
