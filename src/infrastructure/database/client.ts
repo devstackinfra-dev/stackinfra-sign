@@ -23,6 +23,8 @@ export function createDrizzleClient(pool: Pool): Database {
 
 let cachedPool: Pool | null = null;
 let cachedDb: Database | null = null;
+let cachedOutboxPool: Pool | null = null;
+let cachedOutboxDb: Database | null = null;
 
 export function getDb(): Database {
   if (cachedDb) return cachedDb;
@@ -37,10 +39,28 @@ export function getDb(): Database {
   return cachedDb;
 }
 
+export function getOutboxDb(): Database {
+  if (cachedOutboxDb) return cachedOutboxDb;
+
+  const url = process.env.DATABASE_OUTBOX_URL;
+  if (!url) {
+    throw new Error("DATABASE_OUTBOX_URL não configurada no ambiente.");
+  }
+
+  cachedOutboxPool = createDatabasePool(url);
+  cachedOutboxDb = createDrizzleClient(cachedOutboxPool);
+  return cachedOutboxDb;
+}
+
 export async function closeDb(): Promise<void> {
   if (cachedPool) {
     await cachedPool.end();
     cachedPool = null;
     cachedDb = null;
+  }
+  if (cachedOutboxPool) {
+    await cachedOutboxPool.end();
+    cachedOutboxPool = null;
+    cachedOutboxDb = null;
   }
 }

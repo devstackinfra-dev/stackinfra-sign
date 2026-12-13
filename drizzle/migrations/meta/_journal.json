@@ -57,6 +57,62 @@
       "when": 1797160666269,
       "tag": "0007_documents_storage",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797170000008,
+      "tag": "0008_envelopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797170000009,
+      "tag": "0009_documents_envelope_fk",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797170000010,
+      "tag": "0010_signers",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797170000011,
+      "tag": "0011_signer_authentications",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797170000012,
+      "tag": "0012_signature_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797170000013,
+      "tag": "0013_envelope_artifacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797170000014,
+      "tag": "0014_outbox_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797170000015,
+      "tag": "0015_audit_envelope_signer_constraints",
+      "breakpoints": true
     }
   ]
 }

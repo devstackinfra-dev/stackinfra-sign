@@ -14,9 +14,18 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "postgres" <<-EOSQL
         '${APP_DB_PASSWORD}'
       );
     END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${OUTBOX_DB_USER:-stacksign_outbox_runner}') THEN
+      EXECUTE format(
+        'CREATE ROLE %I WITH LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS',
+        '${OUTBOX_DB_USER:-stacksign_outbox_runner}',
+        '${OUTBOX_DB_PASSWORD:-stacksign_outbox_dev_pass}'
+      );
+    END IF;
   END
   \$\$;
 
   GRANT CONNECT ON DATABASE "${POSTGRES_DB}" TO "${APP_DB_USER}";
   GRANT CONNECT ON DATABASE "${POSTGRES_TEST_DB}" TO "${APP_DB_USER}";
+  GRANT CONNECT ON DATABASE "${POSTGRES_DB}" TO "${OUTBOX_DB_USER:-stacksign_outbox_runner}";
+  GRANT CONNECT ON DATABASE "${POSTGRES_TEST_DB}" TO "${OUTBOX_DB_USER:-stacksign_outbox_runner}";
 EOSQL

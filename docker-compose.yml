@@ -12,6 +12,8 @@ services:
       POSTGRES_TEST_DB: ${POSTGRES_TEST_DB:-stacksign_test}
       APP_DB_USER: ${APP_DB_USER:-stacksign_app}
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Defina APP_DB_PASSWORD no .env}
+      OUTBOX_DB_USER: ${OUTBOX_DB_USER:-stacksign_outbox_runner}
+      OUTBOX_DB_PASSWORD: ${OUTBOX_DB_PASSWORD:?Defina OUTBOX_DB_PASSWORD no .env}
       TZ: UTC
     volumes:
       - stacksign_pgdata:/var/lib/postgresql/data
