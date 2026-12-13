@@ -91,6 +91,11 @@ export async function updateTenantMember(
   assertPermission(identity.tenant.role, "members:update");
 
   return withTenantTransaction(db, identity.tenant.id, async (tx) => {
+    // Lock determinístico na linha do tenant evita deadlock entre mutações concorrentes de owners
+    await tx.execute(sql`
+      SELECT id FROM public.tenants WHERE id = ${identity.tenant.id} FOR UPDATE
+    `);
+
     const lockedTargetRes = await tx.execute<{
       id: string;
       user_id: string;
@@ -183,6 +188,11 @@ export async function removeTenantMember(
   assertPermission(identity.tenant.role, "members:remove");
 
   return withTenantTransaction(db, identity.tenant.id, async (tx) => {
+    // Lock determinístico na linha do tenant evita deadlock entre mutações concorrentes de owners
+    await tx.execute(sql`
+      SELECT id FROM public.tenants WHERE id = ${identity.tenant.id} FOR UPDATE
+    `);
+
     const lockedTargetRes = await tx.execute<{
       id: string;
       user_id: string;
