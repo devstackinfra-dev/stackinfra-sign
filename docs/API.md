@@ -52,20 +52,42 @@
 
 | Método | Caminho | Objetivo |
 |---|---|---|
-| POST | `/envelopes` | Criar envelope |
-| GET | `/envelopes` | Listar envelopes do tenant |
-| GET | `/envelopes/{id}` | Consultar envelope |
-| POST | `/envelopes/{id}/documents` | Enviar PDF original |
-| POST | `/envelopes/{id}/signers` | Adicionar signatário |
-| POST | `/envelopes/{id}/fields` | Configurar campos |
-| POST | `/envelopes/{id}/send` | Enviar para assinatura |
-| POST | `/envelopes/{id}/cancel` | Cancelar envelope |
-| GET | `/envelopes/{id}/audit` | Consultar auditoria autorizada |
-| GET | `/envelopes/{id}/download` | Download autorizado do PDF final |
-| GET | `/verification/{code}` | Verificação pública limitada |
-| POST | `/webhooks` | Cadastrar endpoint de webhook |
+| POST | `/envelopes` | Criar rascunho (`Idempotency-Key`, escopo `envelopes:write`) |
+| GET | `/envelopes` | Listar envelopes do tenant (escopo `envelopes:read`) |
+| GET | `/envelopes/{id}` | Consultar envelope (escopo `envelopes:read`) |
+| PATCH | `/envelopes/{id}` | Editar rascunho (`draft`) |
+| POST | `/envelopes/{id}/documents` | Associar documento `available` do mesmo tenant |
+| DELETE | `/envelopes/{id}/documents/{documentId}` | Desassociar documento do rascunho |
+| POST | `/envelopes/{id}/signers` | Adicionar signatário ao rascunho |
+| PATCH | `/envelopes/{id}/signers/{signerId}` | Atualizar signatário no rascunho |
+| DELETE | `/envelopes/{id}/signers/{signerId}` | Remover signatário do rascunho |
+| POST | `/envelopes/{id}/fields` | Criar campo de assinatura (coordenadas normalizadas `0..1`) |
+| PATCH | `/envelopes/{id}/fields/{fieldId}` | Atualizar campo no rascunho |
+| DELETE | `/envelopes/{id}/fields/{fieldId}` | Remover campo no rascunho |
+| POST | `/envelopes/{id}/send` | Validar, enviar e enfileirar na Outbox (`Idempotency-Key`) |
+| POST | `/envelopes/{id}/cancel` | Cancelar envelope (`owner`/`admin`, `Idempotency-Key`; `member` não cancela processos de terceiros) |
+| POST | `/envelopes/{id}/finalize/retry` | Reprocessar finalização travada em `finalizing` (`owner`/`admin` ou `member` criador, `envelopes:write`, `Idempotency-Key`) |
+| GET | `/envelopes/{id}/audit` | Consultar auditoria autorizada (`envelopes:read`) |
+| GET | `/envelopes/{id}/download` | Download autorizado do PDF final somente após `completed` (`envelopes:read`) |
+| POST | `/outbox/process` | Processar/recuperar lote limitado (`<= 50`) da Outbox; **exclusivo** para credencial interna (`X-Outbox-Secret` / `OUTBOX_PROCESSOR_SECRET`, bloqueado para API Keys de tenant); retorna apenas contadores |
+| POST | `/outbox/{id}/retry` | Rearmar evento `failed` **sem segredo efêmero eliminado** para `pending` (`owner`/`admin` do tenant dono ou `OUTBOX_PROCESSOR_SECRET`, `Idempotency-Key`; rejeita com `409` entregas com segredo descartado — que exigem novo desafio/token) |
+| GET | `/signing/{token}` | Área pública: validar token via `SECURITY DEFINER` e obter apresentação segura |
+| POST | `/signing/{token}/view` | Área pública: registrar visualização |
+| POST | `/signing/{token}/otp` | Área pública: solicitar OTP (`Idempotency-Key` + rate limit) |
+| POST | `/signing/{token}/authenticate` | Área pública: validar OTP de uso único |
+| POST | `/signing/{token}/sign` | Área pública: registrar consentimento e assinatura (`Idempotency-Key`) |
+| POST | `/signing/{token}/reject` | Área pública: registrar recusa e encerrar envelope (`Idempotency-Key`) |
+| GET | `/verification/{code}` | Verificação pública limitada (pós-Etapa 4) |
+| POST | `/webhooks` | Cadastrar endpoint de webhook (pós-Etapa 4) |
 
-Rotas públicas de assinatura devem usar namespace próprio e tokens de alta entropia, com expiração, revogação e proteção contra enumeração.
+Rotas públicas de assinatura (`/signing/{token}/*`) usam namespace próprio e tokens individuais de alta entropia (armazenados como hash), com expiração, revogação e proteção contra enumeração, **sem** utilizar API Keys do tenant. O estado `voided` permanece reservado no modelo de banco, sem endpoint de anulação no MVP inicial.
+
+### Escopos e Permissões da Etapa 4
+- **API Keys:** adicionar `envelopes:read` e `envelopes:write` a `API_KEY_SCOPES`. API Keys de tenant **não** têm acesso a `/outbox/process`.
+- **RBAC:**
+  - `owner` e `admin`: acesso e administração completos de todos os envelopes do tenant (criar, editar, enviar, baixar, auditar, cancelar e reprocessar `finalize/retry`).
+  - `member`: acesso de criação, edição, envio, visualização, download e `finalize/retry` apenas aos **envelopes que criou** (`created_by_user_id = current_user_id`); **não** pode acessar, alterar ou cancelar envelopes de terceiros (compartilhamento explícito fica para etapa posterior com tabela e políticas próprias).
+  - `viewer`: leitura apenas (`envelopes:read`).
 
 ## 3. Exemplo de criação
 
@@ -96,7 +118,7 @@ Resposta conceitual: `201 Created`, contendo `id`, `status`, `created_at` e link
 
 ## 4. Idempotência
 
-Operações `POST` com efeitos não repetíveis devem aceitar `Idempotency-Key`. O servidor deve associar a chave ao tenant, rota e hash do corpo, armazenar o resultado e rejeitar reutilização incompatível.
+Operações `POST` com efeitos não repetíveis devem aceitar `Idempotency-Key` (obrigatório na Etapa 4 para criação de envelope, envio, solicitação de OTP, assinatura, recusa, cancelamento e retry de finalização). O servidor deve associar a chave ao tenant, rota lógica específica (incluindo identificador de recurso quando aplicável) e hash do corpo, armazenar o resultado e rejeitar reutilização incompatível (`409 IDEMPOTENCY_CONFLICT`). Nas rotas públicas `/signing/{token}/*`, o token deve ser resolvido primeiro para obter `tenant_id` confiável antes de aplicar a idempotência dentro da transação do tenant.
 
 ## 5. Webhooks
 

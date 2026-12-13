@@ -18,7 +18,9 @@ MVP:
 2. `stacksign-postgres`: banco exclusivo, persistente e não exposto publicamente.
 3. Cloudflare R2: bucket privado exclusivo.
 
-Não iniciar com Redis nem worker em container separado. O processamento da Outbox pode ser executado por rotina controlada no processo da aplicação, com lock/claim seguro no banco. Se a carga ou confiabilidade exigir, separar o worker em serviço próprio usando a mesma imagem e comando distinto, sem alterar os contratos de domínio.
+Não iniciar com Redis nem worker em container separado. O processamento da Outbox executa no mesmo processo da aplicação por worker lógico com claim concorrente (`SELECT ... FOR UPDATE SKIP LOCKED`, `claim_token` para fencing, renovação de lease e recuperação integrada de leases expirados), backoff exponencial e rotina periódica (`POST /api/v1/outbox/process`) agendada no Coolify como Scheduled Task, autenticada exclusivamente via `X-Outbox-Secret` (`OUTBOX_PROCESSOR_SECRET`). Se a carga ou confiabilidade exigir, separar o worker em serviço próprio usando a mesma imagem e comando distinto, sem alterar os contratos de domínio.
+
+O envio de e-mails (convites e OTP) usa o adaptador desacoplado `EmailProvider`; o provedor SMTP/API real deve ser configurado antes da homologação funcional com usuários externos.
 
 ## 3. Variáveis de ambiente
 
@@ -27,11 +29,12 @@ Exemplos de nomes, sem valores:
 - `APP_URL`
 - `DATABASE_URL`
 - `AUTH_SECRET`
-- `APP_ENCRYPTION_KEY`
+- `APP_ENCRYPTION_KEY` (AES-256-GCM para segredos temporários de entrega na Outbox)
+- `OUTBOX_PROCESSOR_SECRET` (autenticação exclusiva da Scheduled Task `/api/v1/outbox/process`)
 - `R2_ACCOUNT_ID`
 - `R2_ACCESS_KEY_ID`
 - `R2_SECRET_ACCESS_KEY`
-- `R2_BUCKET`
+- `R2_BUCKET_NAME` (com fallback legado `R2_BUCKET` no parser)
 - `R2_ENDPOINT`
 - `EMAIL_PROVIDER_*`
 - `WHATSAPP_PROVIDER_*` (opcional)

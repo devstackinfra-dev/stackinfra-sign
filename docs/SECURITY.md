@@ -1,6 +1,6 @@
 # StackSign — Segurança e Conformidade
 
-**Versão:** 1.0.1  
+**Versão:** 1.0.2  
 **Este documento é um requisito de engenharia, não um parecer jurídico.**
 
 ## 1. Modelo de ameaças
@@ -34,8 +34,13 @@ Proteger contra:
 - Respostas genéricas para evitar enumeração.
 - Rate limit por desafio, destinatário, IP e tenant.
 - Links de assinatura com token aleatório de alta entropia, armazenado como hash.
-- Tokens expiram, podem ser revogados e não devem aparecer em logs ou analytics.
-- OTP por e-mail/WhatsApp demonstra controle do canal, não identidade civil conclusiva.
+- Tokens expiram, podem ser revogados e não devem aparecer em logs, Outbox ou analytics.
+- OTP por e-mail/WhatsApp demonstra controle do canal, não identidade civil conclusiva (classificação como assinatura eletrônica simples; não anunciar como avançada ou qualificada).
+- Na área pública `/signing/{token}`, a resolução inicial de `(signer_id, envelope_id, tenant_id)` a partir do `access_token_hash` utiliza função `SECURITY DEFINER` dedicada (`stacksign_auth_lookup`, `NOBYPASSRLS`, `SET search_path = public, pg_temp`, sem SQL dinâmico), mantendo `FORCE ROW LEVEL SECURITY` nas tabelas.
+- O envio de convites e OTP utiliza adaptador `EmailProvider` desacoplado; em testes usa-se adaptador falso, sendo obrigatório configurar provedor real antes de homologação funcional com destinatários externos.
+- Segredos temporários de entrega assíncrona (OTP ou token de convite para envio pela Outbox) são armazenados em `outbox_delivery_secrets` com criptografia autenticada (AES-256-GCM via `APP_ENCRYPTION_KEY`, versionada por `key_version` para rotação futura), `delivery_status` (`pending | sending | sent | failed`), `UNIQUE (tenant_id, delivery_idempotency_key)` e TTL curto; são preservados em falha temporária e eliminados definitivamente após entrega confirmada (`sent`), falha definitiva (`failed`) ou expiração (neste caso, nova tentativa exige emitir novo desafio/token). Resposta desconhecida do provedor nunca conta como entrega confirmada, e o sistema assume entrega *at-least-once* sem duplicar assinaturas ou alterar evidências confirmadas.
+- O endpoint operacional `POST /api/v1/outbox/process` aceita exclusivamente `OUTBOX_PROCESSOR_SECRET` (comparação em tempo constante), sendo bloqueado para sessões comuns e API Keys de tenant; a resposta expõe apenas contadores operacionais.
+- A falha de entrega de e-mail não pode reverter nem bloquear a transação de assinatura já confirmada; a notificação é recuperada pela Outbox.
 
 ## 4. Documentos
 
@@ -50,8 +55,9 @@ Proteger contra:
 
 ## 5. Auditoria
 
-- Eventos append-only na aplicação.
+- Eventos append-only na aplicação, preenchendo `envelope_id` e `signer_id` nos eventos correspondentes.
 - Hash de evento calculado sobre representação canônica e hash anterior.
+- Texto de consentimento versionado e registrado no evento de manifestação de vontade (`signer.signed`), sem alteração retroativa.
 - Relógio do servidor sincronizado; registrar timestamps UTC.
 - Permissões de banco restritas para impedir UPDATE/DELETE pela role da aplicação.
 - Backups e âncoras periódicas protegidos contra alteração pelo mesmo domínio administrativo.

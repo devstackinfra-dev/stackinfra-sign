@@ -1,7 +1,7 @@
 # StackSign — Blueprint Técnico
 
-**Versão:** 1.0.1  
-**Status:** Contrato inicial de arquitetura  
+**Versão:** 1.0.2  
+**Status:** Contrato atualizado (Etapas 1–3C implementadas; Etapa 4 em consolidação contratual 4A-0)  
 **Produto:** StackInfra Sign  
 **Domínio:** `https://sign.stackinfra.com.br`
 
@@ -17,7 +17,7 @@ Construir uma plataforma SaaS independente para criação, envio, assinatura, va
 - API versionada no mesmo domínio: `https://sign.stackinfra.com.br/api/v1`.
 - Cloudflare R2 privado para documentos permanentes.
 - Outbox transacional no PostgreSQL; sem Redis no MVP.
-- Um serviço web/API no primeiro deploy. O processamento assíncrono pode começar por um worker lógico executado no mesmo processo, com possibilidade de separação posterior.
+- Um serviço web/API no primeiro deploy. O processamento assíncrono da Outbox executa por worker lógico no mesmo processo, com claim concorrente (`SELECT ... FOR UPDATE SKIP LOCKED` com recuperação integrada de leases expirados, `claim_token` para fencing e renovação de lease), backoff exponencial e rotina periódica autenticada por segredo operacional dedicado (`OUTBOX_PROCESSOR_SECRET`), com possibilidade de separação posterior. Segredos temporários de entrega (OTP/convite) usam criptografia autenticada (`APP_ENCRYPTION_KEY` com `key_version`) e descarte somente após entrega confirmada ou encerramento/expiração.
 - Coolify como plataforma de deploy.
 - Integrações externas por adaptadores e webhooks.
 
@@ -63,11 +63,14 @@ Construir uma plataforma SaaS independente para criação, envio, assinatura, va
 
 ## 6. Estados
 
-Envelope: `draft`, `pending`, `partially_signed`, `completed`, `cancelled`, `expired`, `rejected`, `voided`.
+Envelope: `draft`, `pending`, `partially_signed`, `finalizing`, `completed`, `cancelled`, `expired`, `rejected`, `voided`.
+
+- `finalizing`: estado intermediário obrigatório após todas as assinaturas exigidas, enquanto o PDF final é consolidado e verificado no R2; o envelope só passa para `completed` após persistência e conferência do hash SHA-256 do artefato final.
+- `voided`: mantido no modelo e `CHECK` do banco, porém a operação de anulação posterior permanece fora do MVP inicial da Etapa 4.
 
 Signatário: `pending`, `invited`, `viewed`, `authenticated`, `signed`, `rejected`, `expired`.
 
-Transições devem ser validadas por serviço de domínio; não aceitar mudança arbitrária de status via atualização genérica.
+Transições devem ser validadas por serviço de domínio com guardas atômicas no banco; não aceitar mudança arbitrária de status via atualização genérica. Duas requisições concorrentes não podem assinar duas vezes pelo mesmo signatário nem pular a ordem sequencial.
 
 ## 7. Infraestrutura
 
