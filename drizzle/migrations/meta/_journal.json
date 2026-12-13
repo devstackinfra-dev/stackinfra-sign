@@ -15,6 +15,20 @@
       "when": 1797127905844,
       "tag": "0001_rls_and_security",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797157029908,
+      "tag": "0002_auth_rate_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797157033469,
+      "tag": "0003_auth_lookup_functions",
+      "breakpoints": true
     }
   ]
 }

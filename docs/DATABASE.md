@@ -45,15 +45,29 @@ Restrição única em `(tenant_id, user_id)` e índice `(tenant_id, status)`.
 `id`, `tenant_id`, `envelope_id` (nullable até criação de `envelopes`), `signer_id`, `event_type`, `occurred_at`, `actor_type`, `actor_id`, `metadata_json`, `previous_event_hash`, `event_hash`.  
 Índices compostos: `(tenant_id, occurred_at)`, `(tenant_id, envelope_id, occurred_at)` e `(tenant_id, event_type)`.
 
+### `auth_rate_limits` (global, sem dados pessoais em texto aberto)
+`key_hash` (PK, SHA-256 de IP/identificador), `attempts`, `window_started_at`, `blocked_until`, `updated_at`.  
+Índices em `(window_started_at)` e `(blocked_until)` para suporte à limpeza periódica de janelas expiradas. Atualizada de forma atômica via `INSERT ... ON CONFLICT DO UPDATE` para segurança sob concorrência.
+
 > **Limitações da cadeia de hashes:** o encadeamento (`previous_event_hash` → `event_hash`) permite detectar adulteração retroativa de eventos, mas não impede por si só que um usuário administrativo com privilégios de superusuário/owner reescreva toda a cadeia. Para elevar a resistência em produção, combinar com backups imutáveis externos e âncoras periódicas fora do mesmo domínio administrativo.
 
-## 4. Isolamento Multi-Tenant e Transações
+## 4. Isolamento Multi-Tenant, Transações e Funções `SECURITY DEFINER`
 
 - O contexto de tenant é aplicado exclusivamente no servidor via `withTenantTransaction(db, tenantId, fn)` (`src/infrastructure/database/tenant-context.ts`).
 - Internamente, a função abre uma transação (`db.transaction`) e executa `SELECT set_config('app.current_tenant_id', $tenantId, true)` (equivalente parametrizado a `SET LOCAL`).
 - Ao concluir (`COMMIT`) ou falhar (`ROLLBACK`), o PostgreSQL descarta automaticamente o setting da conexão, garantindo que conexões reutilizadas no pool `pg` nunca carreguem contexto de outra requisição.
 - Sem `app.current_tenant_id` definido, todas as políticas RLS avaliam como `false` (comportamento *fail-closed*).
 - **Limitação arquitetural importante:** o uso de variável de sessão customizada (`app.current_tenant_id`) para RLS é apenas uma camada adicional de defesa em profundidade e **não substitui** a autenticação, autorização e filtragem explícita na camada de aplicação. Além disso, **nunca** deve ser executado SQL arbitrário ou não confiável utilizando a role da aplicação (`stacksign_app`), pois código capaz de executar comandos SQL na mesma sessão/transação poderia invocar `set_config` e alterar o contexto do tenant.
+
+### Resolução controlada pré-contexto (`SECURITY DEFINER`)
+Durante `login`, `logout` e `me`, o cliente ainda não possui `tenant_id` confiável em contexto (possui apenas `email` no login ou o token opaco da sessão no cookie). Como `tenant_members` e `sessions` possuem `FORCE ROW LEVEL SECURITY`, a aplicação (`stacksign_app`, sem `BYPASSRLS`) não consegue consultá-las diretamente antes de saber o `tenant_id`.
+
+Para preservar o `FORCE ROW LEVEL SECURITY` sem conceder `BYPASSRLS` à `stacksign_app`, foram definidas duas funções `SECURITY DEFINER` na migração `0002`:
+- **Proprietária dedicada:** role `stacksign_auth_lookup` (`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT BYPASSRLS`). Por ser `NOLOGIN`, nenhuma conexão externa pode autenticar-se com ela; seu privilégio `BYPASSRLS` existe exclusivamente para que as duas funções consultem apenas os campos mínimos sob `FORCE ROW LEVEL SECURITY`, possuindo apenas `GRANT SELECT` em `tenant_members` e `sessions`.
+- **Funções:**
+  1. `auth_resolve_user_memberships(p_user_id uuid)` → retorna `(tenant_id, role, status)` ativos apenas para o `p_user_id` informado (usada somente após verificação Argon2id no login).
+  2. `auth_lookup_session_by_token_hash(p_token_hash text)` → retorna `(session_id, tenant_id, user_id, expires_at, revoked_at)` apenas para o `token_hash` exato.
+- **Endurecimento:** ambas usam `SET search_path = public, pg_temp`, têm `REVOKE ALL ON FUNCTION ... FROM PUBLIC` e `GRANT EXECUTE ... TO stacksign_app`. Após resolver o `tenant_id`, todas as operações subsequentes executam dentro de `withTenantTransaction`.
 
 ## 5. Entidades Previstas para Etapas Futuras
 
