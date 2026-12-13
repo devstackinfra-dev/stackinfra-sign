@@ -62,12 +62,13 @@ Restrição única em `(tenant_id, user_id)` e índice `(tenant_id, status)`.
 ### Resolução controlada pré-contexto (`SECURITY DEFINER`)
 Durante `login`, `logout` e `me`, o cliente ainda não possui `tenant_id` confiável em contexto (possui apenas `email` no login ou o token opaco da sessão no cookie). Como `tenant_members` e `sessions` possuem `FORCE ROW LEVEL SECURITY`, a aplicação (`stacksign_app`, sem `BYPASSRLS`) não consegue consultá-las diretamente antes de saber o `tenant_id`.
 
-Para preservar o `FORCE ROW LEVEL SECURITY` sem conceder `BYPASSRLS` à `stacksign_app`, foram definidas duas funções `SECURITY DEFINER` na migração `0002`:
-- **Proprietária dedicada:** role `stacksign_auth_lookup` (`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT BYPASSRLS`). Por ser `NOLOGIN`, nenhuma conexão externa pode autenticar-se com ela; seu privilégio `BYPASSRLS` existe exclusivamente para que as duas funções consultem apenas os campos mínimos sob `FORCE ROW LEVEL SECURITY`, possuindo apenas `GRANT SELECT` em `tenant_members` e `sessions`.
-- **Funções:**
-  1. `auth_resolve_user_memberships(p_user_id uuid)` → retorna `(tenant_id, role, status)` ativos apenas para o `p_user_id` informado (usada somente após verificação Argon2id no login).
-  2. `auth_lookup_session_by_token_hash(p_token_hash text)` → retorna `(session_id, tenant_id, user_id, expires_at, revoked_at)` apenas para o `token_hash` exato.
+Para preservar o `FORCE ROW LEVEL SECURITY` sem conceder `BYPASSRLS` nem à aplicação nem à role de lookup, foram definidas duas funções `SECURITY DEFINER` (endurecidas na migração `0004` com `NOBYPASSRLS`):
+- **Proprietária dedicada:** role `stacksign_auth_lookup` (`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`). Por ser `NOLOGIN`, nenhuma conexão externa pode autenticar-se com ela; possui apenas `GRANT SELECT` em `tenant_members` e `sessions`, com políticas RLS específicas `FOR SELECT TO stacksign_auth_lookup` que exigem `app.lookup_user_id` (para `tenant_members`) e `app.lookup_token_hash` (para `sessions`).
+- **Funções (`LANGUAGE plpgsql`, sem SQL dinâmico):**
+  1. `auth_resolve_user_memberships(p_user_id uuid)` → configura `set_config('app.lookup_user_id', p_user_id::text, true)`, retorna `(tenant_id, role, status)` ativos do `p_user_id` informado e limpa a GUC antes de retornar (e em caso de exceção).
+  2. `auth_lookup_session_by_token_hash(p_token_hash text)` → configura `set_config('app.lookup_token_hash', p_token_hash, true)`, retorna `(session_id, tenant_id, user_id, expires_at, revoked_at)` para o `token_hash` exato e limpa a GUC antes de retornar.
 - **Endurecimento:** ambas usam `SET search_path = public, pg_temp`, têm `REVOKE ALL ON FUNCTION ... FROM PUBLIC` e `GRANT EXECUTE ... TO stacksign_app`. Após resolver o `tenant_id`, todas as operações subsequentes executam dentro de `withTenantTransaction`.
+- **Risco residual da fronteira de confiança:** a GUC personalizada (`app.lookup_user_id` / `app.lookup_token_hash`) **não constitui prova de autenticação**. Como `stacksign_app` possui `EXECUTE` em `auth_resolve_user_memberships(uuid)`, um eventual atacante que já obtivesse execução de SQL arbitrário como `stacksign_app` poderia invocar essa função passando um `user_id` arbitrário e obter os respectivos `(tenant_id, role, status)`. A mitigação no desenho atual depende de (a) nunca executar SQL não confiável com `stacksign_app` e (b) só invocar `auth_resolve_user_memberships` após verificação Argon2id em `loginWithPassword`. Uma evolução futura para eliminar até esse vetor é mover a verificação de senha/identidade para um serviço ou role de autenticação dedicada, sem expor `auth_resolve_user_memberships` à role geral da aplicação.
 
 ## 5. Entidades Previstas para Etapas Futuras
 

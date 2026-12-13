@@ -29,6 +29,13 @@
       "when": 1797157033469,
       "tag": "0003_auth_lookup_functions",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797157855741,
+      "tag": "0004_harden_auth_lookup_nobypassrls",
+      "breakpoints": true
     }
   ]
 }
