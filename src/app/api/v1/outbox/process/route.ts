@@ -31,7 +31,7 @@ export async function POST(request: Request) {
       limit,
       lockedBy: `stacksign-web-${process.pid}`,
     });
-    return jsonOk(result, requestId);
+    return jsonOk(result, 200, requestId);
   } catch (err) {
     return handleDomainError(err, requestId, "Erro ao processar lote da Outbox.");
   }

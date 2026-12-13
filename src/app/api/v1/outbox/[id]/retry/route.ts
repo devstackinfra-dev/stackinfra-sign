@@ -28,7 +28,7 @@ export async function POST(
   const auth = await requireSessionAuth(request, requestId, { csrf: true });
   if (auth instanceof NextResponse) return auth;
 
-  if (auth.identity.role !== "owner" && auth.identity.role !== "admin") {
+  if (auth.identity.membership.role !== "owner" && auth.identity.membership.role !== "admin") {
     return jsonError(403, "FORBIDDEN", "Apenas owner ou admin podem reprocessar eventos da Outbox.", requestId);
   }
 
@@ -48,7 +48,7 @@ export async function POST(
       actorUserId: auth.identity.user.id,
       idempotencyKey,
     });
-    return jsonOk(result.body, requestId, result.status);
+    return jsonOk(result.body, result.status, requestId);
   } catch (err) {
     return handleDomainError(err, requestId, "Erro ao reprocessar evento da Outbox.");
   }
