@@ -77,3 +77,14 @@ jobs:
 
       - name: Run production build
         run: npm run build
+
+      - name: Run live E2E against PostgreSQL 16 + real Cloudflare R2 (homolog)
+        if: ${{ github.ref_name == 'feat/stage-3c-r2-documents' && secrets.R2_BUCKET_NAME != '' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_REGION: auto
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: npx vitest run --config vitest.homolog.config.ts
