@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getStorageProvider } from "@/infrastructure/storage";
+import { getDefaultStorageProvider } from "@/infrastructure/storage";
 import {
   type DocumentActor,
   DocumentValidationError,
@@ -60,7 +60,7 @@ export async function POST(
 
     const result = await retryFailedDocumentUpload(
       auth.db,
-      getStorageProvider(),
+      getDefaultStorageProvider(),
       actor,
       documentId,
       {

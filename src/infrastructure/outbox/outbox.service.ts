@@ -27,6 +27,7 @@ export interface ClaimedOutboxEvent {
 }
 
 export interface OutboxHandlerContext {
+  db: Database;
   tx: DatabaseTransaction;
   event: ClaimedOutboxEvent;
   decryptedSecret: string | null;
@@ -223,6 +224,7 @@ export async function processOutboxBatch(
       // 2. Execute handler and finalize with fencing inside tenant transaction
       const finalized = await withTenantTransaction(appDb, event.tenantId, async (tx) => {
         await handler({
+          db: appDb,
           tx,
           event,
           decryptedSecret: secretInfo.plaintext,

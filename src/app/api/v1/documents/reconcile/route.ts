@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getStorageProvider } from "@/infrastructure/storage";
+import { getDefaultStorageProvider } from "@/infrastructure/storage";
 import { reconcileTenantDocuments } from "@/modules/documents";
 import { assertPermission } from "@/modules/members";
 import {
@@ -46,7 +46,7 @@ export async function POST(request: Request) {
 
     const reconciliation = await reconcileTenantDocuments(
       auth.db,
-      getStorageProvider(),
+      getDefaultStorageProvider(),
       tenantId,
       staleThresholdMinutes,
     );

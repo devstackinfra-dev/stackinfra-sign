@@ -13,6 +13,7 @@ import {
   signatureFields,
   signers,
   type TenantRole,
+  verificationRecords,
   withTenantTransaction,
 } from "@/infrastructure/database";
 import { enqueueOutboxEvent } from "@/infrastructure/outbox";
@@ -378,7 +379,7 @@ export async function getEnvelopeDetails(db: Database, actor: EnvelopeActor, env
     }
     assertEnvelopeReadAccess(actor, env);
 
-    const [envDocs, envSigners, envFields, envArtifacts] = await Promise.all([
+    const [envDocs, envSigners, envFields, envArtifacts, envVerification] = await Promise.all([
       tx
         .select()
         .from(documents)
@@ -405,10 +406,21 @@ export async function getEnvelopeDetails(db: Database, actor: EnvelopeActor, env
         .from(envelopeArtifacts)
         .where(and(eq(envelopeArtifacts.tenantId, actor.tenantId), eq(envelopeArtifacts.envelopeId, envelopeId)))
         .orderBy(asc(envelopeArtifacts.createdAt)),
+      tx
+        .select({ code: verificationRecords.code })
+        .from(verificationRecords)
+        .where(
+          and(
+            eq(verificationRecords.tenantId, actor.tenantId),
+            eq(verificationRecords.envelopeId, envelopeId),
+          ),
+        )
+        .limit(1),
     ]);
 
     return {
       ...serializeEnvelope(env),
+      verification_code: envVerification[0]?.code ?? null,
       documents: envDocs.map((d) => ({
         id: d.id,
         original_filename: d.originalFilename,

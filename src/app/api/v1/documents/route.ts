@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getStorageProvider } from "@/infrastructure/storage";
+import { getDefaultStorageProvider } from "@/infrastructure/storage";
 import {
   type DocumentActor,
   DocumentValidationError,
@@ -73,7 +73,7 @@ export async function POST(request: Request) {
 
     const result = await uploadDocumentFromStream(
       auth.db,
-      getStorageProvider(),
+      getDefaultStorageProvider(),
       toDocumentActor(auth),
       {
         filename: extracted.filename,

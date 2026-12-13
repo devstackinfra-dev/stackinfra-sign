@@ -306,6 +306,9 @@ export async function requestSigningOtp(
     if (env.status !== "pending" && env.status !== "partially_signed") {
       throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope não está aberto para assinatura.");
     }
+    if (env.expiresAt && env.expiresAt.getTime() <= Date.now()) {
+      throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope expirado.");
+    }
     if (signer.status === "signed" || signer.status === "rejected") {
       throw new AuthDomainError(409, "STATE_CONFLICT", "Signatário já finalizou sua manifestação.");
     }
@@ -385,6 +388,19 @@ export async function authenticateSigningOtp(
   const candidateHash = sha256Hex(`${resolved.signerId}:${otpCode.trim()}`);
 
   return withTenantTransaction(db, resolved.tenantId, async (tx) => {
+    const [env] = await tx
+      .select({ status: envelopes.status, expiresAt: envelopes.expiresAt })
+      .from(envelopes)
+      .where(and(eq(envelopes.tenantId, resolved.tenantId), eq(envelopes.id, resolved.envelopeId)))
+      .limit(1);
+
+    if (!env || (env.status !== "pending" && env.status !== "partially_signed")) {
+      throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope não está aberto para assinatura.");
+    }
+    if (env.expiresAt && env.expiresAt.getTime() <= Date.now()) {
+      throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope expirado.");
+    }
+
     const challenges = await tx
       .select()
       .from(signerAuthentications)
@@ -550,6 +566,9 @@ export async function signEnvelopeAsSigner(
 
     if (env.status !== "pending" && env.status !== "partially_signed") {
       throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope não está aberto para assinatura.");
+    }
+    if (env.expiresAt && env.expiresAt.getTime() <= Date.now()) {
+      throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope expirado.");
     }
     if (env.expiresAt && env.expiresAt.getTime() <= Date.now()) {
       throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope expirado.");
@@ -782,6 +801,9 @@ export async function rejectEnvelopeAsSigner(
 
     if (!env || (env.status !== "pending" && env.status !== "partially_signed")) {
       throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope não pode ser recusado neste estado.");
+    }
+    if (env.expiresAt && env.expiresAt.getTime() <= Date.now()) {
+      throw new AuthDomainError(409, "STATE_CONFLICT", "Envelope expirado.");
     }
 
     const now = new Date();

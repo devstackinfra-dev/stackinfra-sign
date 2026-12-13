@@ -216,6 +216,14 @@ export default function PublicSigningPage() {
                           </p>
                         </div>
                       </div>
+                      <a
+                        href={`/api/v1/signing/${encodeURIComponent(token)}/documents/${doc.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100"
+                      >
+                        Visualizar PDF
+                      </a>
                     </div>
                   ))}
                 </div>

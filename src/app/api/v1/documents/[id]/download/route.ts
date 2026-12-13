@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getStorageProvider } from "@/infrastructure/storage";
+import { getDefaultStorageProvider } from "@/infrastructure/storage";
 import { authorizeDocumentDownload, type DocumentActor } from "@/modules/documents";
 import {
   getOrCreateRequestId,
@@ -41,7 +41,7 @@ export async function GET(
   try {
     const result = await authorizeDocumentDownload(
       auth.db,
-      getStorageProvider(),
+      getDefaultStorageProvider(),
       actor,
       documentId,
     );

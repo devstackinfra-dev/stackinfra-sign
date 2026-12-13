@@ -171,7 +171,24 @@ export function registerWebhookOutboxHandler(
       data: ctx.event.payloadJson,
     });
 
+    const alreadyDelivered = await ctx.tx
+      .select({ webhookId: webhookDeliveries.webhookId })
+      .from(webhookDeliveries)
+      .where(
+        and(
+          eq(webhookDeliveries.tenantId, ctx.event.tenantId),
+          eq(webhookDeliveries.eventId, ctx.event.id),
+          eq(webhookDeliveries.status, "delivered"),
+        ),
+      );
+    const deliveredSet = new Set(alreadyDelivered.map((d) => d.webhookId));
+
+    let failedCount = 0;
+    let lastErrorMessage = "WEBHOOK_DELIVERY_FAILED";
+
     for (const hook of matching) {
+      if (deliveredSet.has(hook.id)) continue;
+
       const secret = decryptDeliverySecret(
         {
           keyVersion: hook.secretKeyVersion,
@@ -195,28 +212,46 @@ export function registerWebhookOutboxHandler(
         );
 
         const ok = res.statusCode >= 200 && res.statusCode < 300;
-        await ctx.tx.insert(webhookDeliveries).values({
-          tenantId: ctx.event.tenantId,
-          webhookId: hook.id,
-          eventId: ctx.event.id,
-          eventType: webhookEvent,
-          status: ok ? "delivered" : "failed",
-          httpStatus: res.statusCode,
-          attempts: ctx.event.attempts,
-          lastError: ok ? null : `HTTP_${res.statusCode}`,
-          deliveredAt: ok ? new Date() : null,
+        await withTenantTransaction(ctx.db, ctx.event.tenantId, async (logTx) => {
+          await logTx.insert(webhookDeliveries).values({
+            tenantId: ctx.event.tenantId,
+            webhookId: hook.id,
+            eventId: ctx.event.id,
+            eventType: webhookEvent,
+            status: ok ? "delivered" : "failed",
+            httpStatus: res.statusCode,
+            attempts: ctx.event.attempts,
+            lastError: ok ? null : `HTTP_${res.statusCode}`,
+            deliveredAt: ok ? new Date() : null,
+          });
         });
+
+        if (!ok) {
+          failedCount++;
+          lastErrorMessage = `HTTP_${res.statusCode}`;
+        }
       } catch (err) {
-        await ctx.tx.insert(webhookDeliveries).values({
-          tenantId: ctx.event.tenantId,
-          webhookId: hook.id,
-          eventId: ctx.event.id,
-          eventType: webhookEvent,
-          status: "failed",
-          attempts: ctx.event.attempts,
-          lastError: (err instanceof Error ? err.message : "DELIVERY_ERROR").slice(0, 200),
+        const msg = (err instanceof Error ? err.message : "DELIVERY_ERROR").slice(0, 200);
+        await withTenantTransaction(ctx.db, ctx.event.tenantId, async (logTx) => {
+          await logTx.insert(webhookDeliveries).values({
+            tenantId: ctx.event.tenantId,
+            webhookId: hook.id,
+            eventId: ctx.event.id,
+            eventType: webhookEvent,
+            status: "failed",
+            attempts: ctx.event.attempts,
+            lastError: msg,
+          });
         });
+        failedCount++;
+        lastErrorMessage = msg;
       }
+    }
+
+    if (failedCount > 0) {
+      throw Object.assign(new Error(`Webhook delivery failed (${failedCount}): ${lastErrorMessage}`), {
+        errorCode: "WEBHOOK_DELIVERY_FAILED",
+      });
     }
   });
 }

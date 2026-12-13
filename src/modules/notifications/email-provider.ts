@@ -30,7 +30,11 @@ export interface CapturedEmail {
   sentAt: string;
 }
 
-const capturedInbox: CapturedEmail[] = [];
+const globalForEmailInbox = globalThis as unknown as {
+  __stacksignCapturedTestEmails?: CapturedEmail[];
+};
+
+const capturedInbox: CapturedEmail[] = (globalForEmailInbox.__stacksignCapturedTestEmails ??= []);
 
 export function getCapturedTestEmails(): readonly CapturedEmail[] {
   return capturedInbox;

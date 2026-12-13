@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { timingSafeEqualSecret } from "@/infrastructure/crypto";
 import type {
   HeadObjectResult,
   ListedStorageObject,
@@ -70,7 +72,28 @@ export class LocalDevStorageProvider implements StorageProvider {
     downloadFilename: string,
   ): Promise<string> {
     const base = (process.env.APP_URL || "http://localhost:3000").replace(/\/$/, "");
-    return `${base}/api/v1/storage/local?key=${encodeURIComponent(objectKey)}&filename=${encodeURIComponent(downloadFilename)}&ttl=${ttlSeconds}`;
+    const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const secret = process.env.AUTH_SECRET || "local-dev-storage-secret";
+    const sig = crypto
+      .createHmac("sha256", secret)
+      .update(`${objectKey}|${downloadFilename}|${exp}`)
+      .digest("base64url");
+    return `${base}/api/v1/storage/local?key=${encodeURIComponent(objectKey)}&filename=${encodeURIComponent(downloadFilename)}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
+  }
+
+  static verifyLocalDownloadSignature(
+    objectKey: string,
+    downloadFilename: string,
+    exp: number,
+    sig: string,
+  ): boolean {
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+    const secret = process.env.AUTH_SECRET || "local-dev-storage-secret";
+    const expected = crypto
+      .createHmac("sha256", secret)
+      .update(`${objectKey}|${downloadFilename}|${exp}`)
+      .digest("base64url");
+    return timingSafeEqualSecret(sig, expected);
   }
 
   async deleteObject(objectKey: string): Promise<void> {

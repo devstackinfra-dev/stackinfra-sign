@@ -1,6 +1,11 @@
 import type { OutboxEventHandler } from "./outbox.service";
 
-const registry = new Map<string, OutboxEventHandler>();
+const globalForOutboxRegistry = globalThis as unknown as {
+  __stacksignOutboxRegistry?: Map<string, OutboxEventHandler>;
+};
+
+const registry: Map<string, OutboxEventHandler> =
+  (globalForOutboxRegistry.__stacksignOutboxRegistry ??= new Map<string, OutboxEventHandler>());
 
 export function registerOutboxHandler(eventType: string, handler: OutboxEventHandler): void {
   registry.set(eventType, handler);

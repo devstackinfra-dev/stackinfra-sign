@@ -53,6 +53,7 @@ interface EnvelopeSummary {
 }
 
 interface EnvelopeDetail extends EnvelopeSummary {
+  verification_code?: string | null;
   documents: Array<{ id: string; original_filename: string; status: string }>;
   signers: Array<{ id: string; name: string; email: string; order: number; status: string }>;
   fields: Array<{
@@ -134,6 +135,8 @@ export default function DashboardPage() {
   const [newKeyName, setNewKeyName] = useState("");
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [newWebhookUrl, setNewWebhookUrl] = useState("");
+  const [devEmails, setDevEmails] = useState<Array<{ id: string; to: string; template: string; subject: string; text: string; sentAt: string }>>([]);
+  const [devModeAvailable, setDevModeAvailable] = useState(false);
 
   const loadAll = useCallback(async () => {
     const meRes = await fetch("/api/v1/auth/me");
@@ -181,6 +184,15 @@ export default function DashboardPage() {
         const wd = (await wRes.json()) as { items?: WebhookItem[] };
         setWebhooks(wd.items ?? []);
       }
+    }
+
+    const devMailRes = await fetch("/api/v1/dev/emails");
+    if (devMailRes.ok) {
+      setDevModeAvailable(true);
+      const dm = (await devMailRes.json()) as {
+        items?: Array<{ id: string; to: string; template: string; subject: string; text: string; sentAt: string }>;
+      };
+      setDevEmails(dm.items ?? []);
     }
   }, [router]);
 
@@ -601,6 +613,14 @@ export default function DashboardPage() {
                         <CardTitle>{selectedEnv.title}</CardTitle>
                         <CardDescription>
                           ID: <code>{selectedEnv.id}</code> • Status: <strong>{selectedEnv.status}</strong>
+                          {selectedEnv.verification_code && (
+                            <>
+                              {" "}• Código de verificação:{" "}
+                              <Link href="/verify" className="font-mono font-semibold text-emerald-700 underline">
+                                {selectedEnv.verification_code}
+                              </Link>
+                            </>
+                          )}
                         </CardDescription>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -921,6 +941,54 @@ export default function DashboardPage() {
               </CardContent>
             </Card>
           </div>
+        )}
+
+        {devModeAvailable && (
+          <Card className="border-dashed border-slate-300 bg-white">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm">Ferramentas Locais de Teste (Dev — desabilitadas em produção)</CardTitle>
+                  <CardDescription className="text-xs">
+                    Permite processar a Outbox manualmente e inspecionar links/OTPs capturados sem SMTP real e sem expor segredos em logs.
+                  </CardDescription>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const r = await fetch("/api/v1/dev/process-outbox", { method: "POST" });
+                    const d = (await r.json()) as { claimed?: number; processed?: number; failed?: number; message?: string };
+                    if (r.ok) {
+                      setNotice(`Outbox processada: claimed=${d.claimed ?? 0}, processed=${d.processed ?? 0}, failed=${d.failed ?? 0}`);
+                      await loadAll();
+                      if (selectedEnv) await openEnvelope(selectedEnv.id);
+                    } else {
+                      setError(d.message ?? "Erro ao processar Outbox.");
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Processar Outbox (Dev)
+                </button>
+              </div>
+            </CardHeader>
+            {devEmails.length > 0 && (
+              <CardContent className="space-y-2 text-xs">
+                <p className="font-semibold text-slate-700">Caixa de E-mails de Teste ({devEmails.length})</p>
+                <div className="max-h-56 space-y-2 overflow-y-auto">
+                  {devEmails.slice(0, 10).map((m) => (
+                    <div key={m.id} className="rounded border border-slate-200 bg-slate-50 p-2">
+                      <div className="flex justify-between font-medium text-slate-800">
+                        <span>{m.template} → {m.to}</span>
+                        <span className="text-slate-500">{m.sentAt.slice(11, 19)}Z</span>
+                      </div>
+                      <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] text-slate-700">{m.text}</pre>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            )}
+          </Card>
         )}
       </main>
     </div>
