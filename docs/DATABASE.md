@@ -24,7 +24,7 @@
 ## 3. Entidades Implementadas (Etapa 2)
 
 ### `users` (global)
-`id`, `email_normalized` (unique), `name`, `password_hash`, `status`, `created_at`, `updated_at`.
+`id`, `email_normalized` (unique), `name`, `password_hash`, `email_verified_at`, `status`, `created_at`, `updated_at`.
 
 ### `tenants`
 `id`, `name`, `slug` (unique), `status`, `plan_code`, `settings_json`, `created_at`, `updated_at`.
@@ -32,6 +32,12 @@
 ### `tenant_members`
 `id`, `tenant_id`, `user_id`, `role` (`owner | admin | member | viewer`), `status` (`active | invited | suspended`), `created_at`.  
 Restrição única em `(tenant_id, user_id)` e índice `(tenant_id, status)`.
+
+### `tenant_invitations`
+`id`, `tenant_id`, `email_normalized`, `role` (`admin | member | viewer` — `CHECK` no banco impede convite direto como `owner`), `invited_by_user_id`, `token_hash` (unique, SHA-256), `status` (`pending | accepted | revoked | expired`), `expires_at`, `accepted_at`, `revoked_at`, `created_at`.  
+Índices compostos `(tenant_id, status)` e `(tenant_id, email_normalized)`. Possui `ENABLE` + `FORCE ROW LEVEL SECURITY` e permissão apenas `SELECT, INSERT, UPDATE` para `stacksign_app`.
+
+> **Dependência de verificação de e-mail:** a aceitação de convite exige `users.email_verified_at IS NOT NULL`. Como o módulo de envio e confirmação de e-mail ainda não foi implementado na Etapa 3B, contas recém-cadastradas ficam com `email_verified_at = NULL` (sem simulação automática) e não podem aceitar convites até a implementação do fluxo real de verificação de e-mail.
 
 ### `sessions`
 `id`, `tenant_id`, `user_id`, `token_hash` (unique), `expires_at`, `revoked_at`, `ip_address`, `user_agent`, `created_at`.  
@@ -67,6 +73,8 @@ Para preservar o `FORCE ROW LEVEL SECURITY` sem conceder `BYPASSRLS` nem à apli
 - **Funções (`LANGUAGE plpgsql`, sem SQL dinâmico):**
   1. `auth_resolve_user_memberships(p_user_id uuid)` → configura `set_config('app.lookup_user_id', p_user_id::text, true)`, retorna `(tenant_id, role, status)` ativos do `p_user_id` informado e limpa a GUC antes de retornar (e em caso de exceção).
   2. `auth_lookup_session_by_token_hash(p_token_hash text)` → configura `set_config('app.lookup_token_hash', p_token_hash, true)`, retorna `(session_id, tenant_id, user_id, expires_at, revoked_at)` para o `token_hash` exato e limpa a GUC antes de retornar.
+  3. `auth_lookup_invitation_by_token_hash(p_token_hash text)` (migração `0005`) → configura `app.lookup_invite_token_hash`, retorna metadados mínimos do convite por `token_hash` e limpa a GUC.
+  4. `auth_lookup_api_key_by_secret_hash(p_secret_hash text)` (migração `0005`) → configura `app.lookup_api_key_hash`, retorna `(api_key_id, tenant_id, key_prefix, scopes, expires_at, revoked_at)` por `secret_hash` e limpa a GUC.
 - **Endurecimento:** ambas usam `SET search_path = public, pg_temp`, têm `REVOKE ALL ON FUNCTION ... FROM PUBLIC` e `GRANT EXECUTE ... TO stacksign_app`. Após resolver o `tenant_id`, todas as operações subsequentes executam dentro de `withTenantTransaction`.
 - **Risco residual da fronteira de confiança:** a GUC personalizada (`app.lookup_user_id` / `app.lookup_token_hash`) **não constitui prova de autenticação**. Como `stacksign_app` possui `EXECUTE` em `auth_resolve_user_memberships(uuid)`, um eventual atacante que já obtivesse execução de SQL arbitrário como `stacksign_app` poderia invocar essa função passando um `user_id` arbitrário e obter os respectivos `(tenant_id, role, status)`. A mitigação no desenho atual depende de (a) nunca executar SQL não confiável com `stacksign_app` e (b) só invocar `auth_resolve_user_memberships` após verificação Argon2id em `loginWithPassword`. Uma evolução futura para eliminar até esse vetor é mover a verificação de senha/identidade para um serviço ou role de autenticação dedicada, sem expor `auth_resolve_user_memberships` à role geral da aplicação.
 

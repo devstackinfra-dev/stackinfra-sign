@@ -15,7 +15,29 @@
 - TLS obrigatório.
 - Nunca retornar caminhos internos, segredos, OTP ou metadados sensíveis desnecessários.
 
-## 2. Endpoints MVP
+## 2. Endpoints Implementados (Etapas 1, 3A e 3B)
+
+| Método | Caminho | Objetivo |
+|---|---|---|
+| GET | `/health` | Healthcheck da aplicação |
+| POST | `/auth/register` | Cadastro de usuário + organização inicial (`owner`) + sessão |
+| POST | `/auth/login` | Autenticação por e-mail/senha + rate limit |
+| POST | `/auth/logout` | Revogação de sessão + limpeza de cookie |
+| GET | `/auth/me` | Identidade pública da sessão atual |
+| GET | `/members` | Listar membros do tenant (sessão ou API Key `members:read`) |
+| PATCH | `/members/{memberId}` | Atualizar papel/status do membro (com proteção do último `owner`) |
+| DELETE | `/members/{memberId}` | Remover membro e revogar suas sessões no tenant |
+| GET | `/members/invitations` | Listar convites do tenant |
+| POST | `/members/invitations` | Criar convite (`admin`, `member`, `viewer`) |
+| POST | `/members/invitations/{id}/revoke` | Revogar convite pendente |
+| POST | `/invitations/accept` | Aceitar convite (exige conta autenticada com e-mail verificado) |
+| GET | `/tenants` | Listar organizações ativas do usuário |
+| POST | `/tenants/switch` | Troca atômica de organização ativa na sessão |
+| GET | `/api-keys` | Listar API Keys do tenant (sessão ou API Key `api_keys:read`) |
+| POST | `/api-keys` | Criar API Key (`stk_<prefixo>_<segredo>`, segredo exibido 1x) |
+| POST | `/api-keys/{id}/revoke` | Revogar API Key |
+
+## 2.1 Endpoints MVP Previstos (Fase 1+)
 
 | Método | Caminho | Objetivo |
 |---|---|---|

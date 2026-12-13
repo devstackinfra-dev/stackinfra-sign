@@ -3,3 +3,4 @@ export * from "./json-response";
 export * from "./csrf";
 export * from "./cookies";
 export * from "./client-ip";
+export * from "./route-auth";

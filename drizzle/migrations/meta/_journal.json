@@ -36,6 +36,13 @@
       "when": 1797157855741,
       "tag": "0004_harden_auth_lookup_nobypassrls",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797158486804,
+      "tag": "0005_members_invitations_and_api_keys_rls",
+      "breakpoints": true
     }
   ]
 }
